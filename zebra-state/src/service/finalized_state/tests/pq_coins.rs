@@ -595,6 +595,16 @@ fn pq_coins_stay_unspent_and_spendable_after_their_bodies_are_pruned() {
         commit(&mut state, block);
     }
 
+    // The value pools hold the lockbox balance, in records apart from the block bodies.
+    let pools_before = (
+        state.db.finalized_value_pool(),
+        state.db.block_info(Height(2).into()),
+    );
+    assert!(
+        pools_before.1.is_some(),
+        "the pruned height has a pool record"
+    );
+
     let mut batch = DiskWriteBatch::new();
     batch.zs_delete_range(
         &state
@@ -608,6 +618,14 @@ fn pq_coins_stay_unspent_and_spendable_after_their_bodies_are_pruned() {
     assert_eq!(
         state.db.block(Height(2).into()),
         Err(BlockReadError::BlockBodyUnavailable { height: Height(2) })
+    );
+    assert_eq!(
+        (
+            state.db.finalized_value_pool(),
+            state.db.block_info(Height(2).into()),
+        ),
+        pools_before,
+        "pruning keeps the value pool records"
     );
 
     let unspent = read::unspent_output::<Arc<Chain>>(None, &state.db, mixed_pq)
