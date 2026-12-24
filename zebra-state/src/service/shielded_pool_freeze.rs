@@ -287,11 +287,24 @@ fn check_finalized_blocks(
         let started = Instant::now();
         let mut last_progress = first;
 
-        // The finalized state has the transactions of every finalized block, so a block without
-        // a component in a frozen pool is one that the check has read.
-        //
-        // TODO: when the state can prune block bodies, refuse to start when a check would start
-        // below the lowest stored body, instead of recording blocks that the check couldn't read.
+        // The check reads the transactions of every block from `first`, so a block without a
+        // component in a frozen pool is one that the check has read. Pruned bodies below `first`
+        // are covered by a checkpoint or by a previous check.
+        let history = db.history_capabilities().unwrap_or_else(|error| {
+            panic!("the freeze check needs the stored block body range: {error}")
+        });
+        if history.is_pruned() && first < history.lowest_retained_height {
+            panic!(
+                "Unable to check the stored chain against the shielded pool freeze heights.\n\
+                 The check starts at height {}, but block bodies below height {} are pruned.\n\
+                 Hint: Restore an archive snapshot or resync in a separate cache directory.\n\
+                 Database path: {:?}",
+                first.0,
+                history.lowest_retained_height.0,
+                db.path(),
+            );
+        }
+
         let transactions = db.transactions_by_location_range(
             TransactionLocation::min_for_height(first)
                 ..=TransactionLocation::max_for_height(tip_height),

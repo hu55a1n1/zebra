@@ -25,6 +25,67 @@ tokio::task_local! {
     pub(super) static INCOMPLETE_TIP_READ: Arc<Notify>;
 }
 
+/// A tip whose body is below the retained floor is read as an incomplete tip, so the callers
+/// retry after the next catch-up.
+#[tokio::test]
+async fn finalized_tip_with_a_pruned_body_is_retried() {
+    let _init_guard = zebra_test::init();
+    let cache = tempfile::tempdir().unwrap();
+    let config = Config {
+        cache_dir: cache.path().to_path_buf(),
+        ..Config::default()
+    };
+    let version = state_database_format_version_in_code();
+    let columns = [
+        "hash_by_height",
+        "height_by_hash",
+        "block_header_by_height",
+        "tx_by_loc",
+        "hash_by_tx_loc",
+        "tx_loc_by_hash",
+        "utxo_loc_by_transparent_addr_loc",
+    ];
+    let db = ZebraDb::new(
+        &config,
+        STATE_DATABASE_KIND,
+        &version,
+        &Mainnet,
+        true,
+        columns.map(str::to_owned),
+        false,
+    )
+    .unwrap();
+
+    let mut batch = DiskWriteBatch::new();
+    for (_, bytes) in zebra_test::vectors::CONTINUOUS_MAINNET_BLOCKS.range(0..=2) {
+        let block: Arc<Block> = bytes.zcash_deserialize_into().unwrap();
+        let finalized = FinalizedBlock::from_checkpoint_verified(
+            CheckpointVerifiedBlock::from(block),
+            Treestate::default(),
+            DeferredPoolBalanceChange::zero(),
+        );
+        batch.prepare_block_header_and_transaction_data_batch(db.db(), &finalized);
+    }
+    // Show height 1 as the tip, with a retained body suffix that starts at height 2.
+    batch.zs_delete(&db.cf_handle("hash_by_height").unwrap(), Height(2));
+    batch.zs_delete_range(
+        &db.cf_handle("tx_by_loc").unwrap(),
+        TransactionLocation::min_for_height(Height(1)),
+        TransactionLocation::min_for_height(Height(2)),
+    );
+    db.write_batch(batch).unwrap();
+
+    assert_eq!(db.tip().map(|(height, _)| height), Some(Height(1)));
+    assert_eq!(
+        db.block(Height(1).into()).unwrap_err(),
+        zebra_state::BlockReadError::BlockBodyUnavailable { height: Height(1) }
+    );
+    assert!(matches!(
+        super::finalized_chain_tip_block(&db).await,
+        Ok(None)
+    ));
+}
+
 #[tokio::test]
 async fn finalized_tip_retries_incomplete_body_without_another_notification() {
     let _init_guard = zebra_test::init();
