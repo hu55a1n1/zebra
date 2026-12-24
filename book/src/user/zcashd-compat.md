@@ -46,6 +46,11 @@ zcashd itself then disables DNS seeding, inbound listening, and peer
 discovery. zcashd syncs blocks and relays transactions over the standard
 Zcash P2P protocol, with Zebra as its entire network.
 
+Compat mode needs a Zebra node with complete block history, in both sidecar modes. Startup
+rejects zcashd-compat mode when `state.prune_blocks_older_than` is set or when historical bodies
+are deleted. A [pruned node](pruning.md) answers `notfound` for old blocks, so it cannot be the
+archive source of the sidecar.
+
 There are two ways to run the pair:
 
 - **Externally managed (default):** you run `zcashd` yourself with

@@ -274,7 +274,7 @@ Read-only instances and skipped or cancelled checks never open the pruning gate.
 Restart checks still search at most 100,000 blocks for observed transaction branch IDs. Missing
 history is not evidence of a valid branch. The deletion batch preserves the first matching witness,
 even if it is older than the requested retention window, and refuses deletion without one.
-Pruning remains test-only until its production startup and consumer protections are enabled.
+The `state.prune_blocks_older_than` setting enables pruning, in the `state-pruned` database kind.
 
 State copying inspects source availability and the target tip before opening a writable target.
 An unavailable source range requires an archive snapshot or resync; genesis remains copyable.

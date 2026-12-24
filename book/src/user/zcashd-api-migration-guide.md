@@ -51,7 +51,7 @@ These fields describe stored data, not a configured retention target.
 Historical headers, transaction IDs, address balances and UTXOs, treestates, and subtrees remain
 available from retained indexes. The [gRPC history contract](../api.md#historical-data-availability)
 uses an explicit status rather than silently ending a stream when bodies are unavailable.
-These contracts do not enable transaction-body deletion or add a pruning configuration option.
+See [Pruned mining nodes](pruning.md) for the configuration.
 
 ### Pruned output versions
 
