@@ -1306,6 +1306,11 @@ pub enum ReadRequest {
     /// with a cached estimate of the disk space usage in bytes.
     UsageInfo,
 
+    /// Returns stored body availability in [`ReadResponse::HistoryCapabilities`].
+    ///
+    /// The retained suffix describes actual storage, not a configured retention target.
+    HistoryCapabilities,
+
     /// Returns [`ReadResponse::Tip(Option<(Height, block::Hash)>)`](ReadResponse::Tip)
     /// with the current best chain tip.
     Tip,
@@ -1927,6 +1932,7 @@ impl ReadRequest {
     pub fn variant_name(&self) -> &'static str {
         match self {
             ReadRequest::UsageInfo => "usage_info",
+            ReadRequest::HistoryCapabilities => "history_capabilities",
             ReadRequest::Tip => "tip",
             ReadRequest::FinalizedTip => "finalized_tip",
             ReadRequest::TipPoolValues => "tip_pool_values",

@@ -1989,6 +1989,10 @@ impl Service<ReadRequest> for ReadStateService {
             )
             .map(ReadResponse::BestChainNextDifficulty),
 
+            ReadRequest::HistoryCapabilities => Ok(ReadResponse::HistoryCapabilities(
+                state.db.history_capabilities()?,
+            )),
+
             // Used by the StateService.
             ReadRequest::Tip => Ok(ReadResponse::Tip(read::tip(
                 state.latest_best_chain(),
