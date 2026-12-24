@@ -71,6 +71,60 @@ pub enum BlockReadError {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum StateInitError {
+    /// An existing database path could not be inspected.
+    #[error("cannot access state database at {path:?}: {source}")]
+    DatabaseAccess {
+        /// The database path whose lookup failed.
+        path: PathBuf,
+        /// The underlying filesystem error.
+        source: BoxError,
+    },
+
+    /// Both archive and pruned directories exist for this network.
+    #[error(
+        "both archive and pruned state directories exist in this cache. \
+         Stop Zebra and select the intended database in a separate cache directory; \
+         Zebra will not choose, merge, or overwrite either database"
+    )]
+    ConflictingStateDirectories,
+
+    /// Existing archive state requires an explicit stopped-node move before pruning activation.
+    #[error(
+        "cannot enable pruning for archive state: first complete any normal format upgrades \
+         with pruning disabled. Stop Zebra and all direct primary/secondary database readers, \
+         keep an archive backup outside the cache, then move the complete current-format archive \
+         from {archive_path:?} to the absent {pruned_path:?} before enabling pruning. \
+         Never merge directories or overwrite an existing destination"
+    )]
+    PruningRequiresIsolatedState {
+        /// The current-format archive directory to move after a clean shutdown.
+        archive_path: PathBuf,
+        /// The isolated destination, which must not already exist.
+        pruned_path: PathBuf,
+    },
+
+    /// A pruned database from an older major format version is on disk.
+    #[error(
+        "cannot use the pruned state at {path:?}: pruned state from an older database format \
+         is unsupported. Stop Zebra, move that directory out of the cache, then resync"
+    )]
+    UnsupportedPrunedState {
+        /// The older-major pruned database directory.
+        path: PathBuf,
+    },
+
+    /// The configured retention window is below the network's safe minimum.
+    #[error(
+        "invalid state.prune_blocks_older_than value {configured}: minimum is {minimum}. \
+         Omit this setting for archive operation"
+    )]
+    InvalidPruningRetention {
+        /// The requested number of retained finalized block bodies.
+        configured: u32,
+        /// The minimum number of retained finalized block bodies for this network.
+        minimum: u32,
+    },
+
     /// A read-only state was requested, but the configured cache directory is
     /// missing or unreadable.
     ///

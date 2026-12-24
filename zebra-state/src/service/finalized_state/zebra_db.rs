@@ -115,6 +115,16 @@ impl ZebraDb {
         column_families_in_code: impl IntoIterator<Item = String>,
         read_only: bool,
     ) -> Result<ZebraDb, StateInitError> {
+        config.validate_pruning(network)?;
+        let mut db_kind = db_kind.as_ref();
+        if matches!(
+            db_kind,
+            crate::constants::STATE_DATABASE_KIND | crate::constants::PRUNED_STATE_DATABASE_KIND
+        ) {
+            db_kind =
+                config.state_database_kind_for_version(format_version_in_code.major, network)?;
+        }
+
         // A read-only secondary instance must never modify the primary's cache directory, so it
         // skips the post-major-upgrade DB reuse (which can create directories and rename the
         // on-disk database) and reads the on-disk format version directly. The cache directory is
@@ -131,6 +141,22 @@ impl ZebraDb {
 
             DiskDb::check_cache_dir_readable(&config.cache_dir)?;
         }
+        // Existing archives require an explicit stopped-node activation. Reject before even
+        // ordinary major-version reuse could move the archive; secondary readers never activate.
+        if !read_only
+            && !config.ephemeral
+            && config.prune_blocks_older_than.is_some()
+            && db_kind == crate::constants::STATE_DATABASE_KIND
+        {
+            return Err(StateInitError::PruningRequiresIsolatedState {
+                archive_path: config.db_path(db_kind, format_version_in_code.major, network),
+                pruned_path: config.db_path(
+                    crate::constants::PRUNED_STATE_DATABASE_KIND,
+                    format_version_in_code.major,
+                    network,
+                ),
+            });
+        }
 
         let reused_version = if config.ephemeral {
             None
@@ -139,7 +165,7 @@ impl ZebraDb {
                 &restorable_db_versions(),
                 format_version_in_code,
                 config,
-                &db_kind,
+                db_kind,
                 network,
                 read_only,
             )
@@ -155,7 +181,7 @@ impl ZebraDb {
                     || !can_read_without_migration(disk_version, format_version_in_code)
                 {
                     return Err(StateInitError::ReadOnlyDatabaseNeedsUpgrade {
-                        path: config.db_path(&db_kind, directory_major, network),
+                        path: config.db_path(db_kind, directory_major, network),
                     });
                 }
             }
@@ -167,7 +193,7 @@ impl ZebraDb {
             reused_version.or_else(|| {
                 database_format_version_on_disk(
                     config,
-                    &db_kind,
+                    db_kind,
                     format_version_in_code.major,
                     network,
                 )
@@ -183,7 +209,7 @@ impl ZebraDb {
         //
         // The read-write path is unaffected: creating a new database is the correct behavior there.
         if read_only && format_change.is_newly_created() {
-            let db_path = config.db_path(&db_kind, format_version_in_code.major, network);
+            let db_path = config.db_path(db_kind, format_version_in_code.major, network);
             return Err(StateInitError::ReadOnlyDatabaseNotFound { path: db_path });
         }
 

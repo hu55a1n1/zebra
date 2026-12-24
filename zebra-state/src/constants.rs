@@ -22,6 +22,12 @@ pub const MAX_BLOCK_REORG_HEIGHT: u32 = zebra_chain::parameters::constants::MAX_
 /// The directory name used to distinguish the state database from Zebra's other databases or flat files.
 pub const STATE_DATABASE_KIND: &str = "state";
 
+/// The directory name that keeps pruning-enabled state apart from archive-only readers.
+pub const PRUNED_STATE_DATABASE_KIND: &str = "state-pruned";
+
+/// The minimum `state.prune_blocks_older_than` value on Mainnet and Testnet.
+pub const MIN_PRUNING_RETENTION: u32 = 10_000;
+
 /// The database format major version, incremented each time the on-disk database format has a
 /// breaking data format change.
 ///

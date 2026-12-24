@@ -1,0 +1,8 @@
+project: zebra-state
+kind: Added
+body: >-
+  Added `Config::state_database_kind()`, `constants::PRUNED_STATE_DATABASE_KIND`,
+  `MIN_PRUNING_RETENTION`, and the `StateInitError` variants `DatabaseAccess`,
+  `ConflictingStateDirectories`, `PruningRequiresIsolatedState`, `UnsupportedPrunedState`,
+  and `InvalidPruningRetention`.
+time: 2026-12-24T15:15:01.000000000Z

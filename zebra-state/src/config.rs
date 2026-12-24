@@ -15,9 +15,12 @@ use tracing::Span;
 use zebra_chain::{common::default_cache_dir, parameters::Network};
 
 use crate::{
-    constants::{DATABASE_FORMAT_VERSION_FILE_NAME, STATE_DATABASE_KIND},
+    constants::{
+        DATABASE_FORMAT_VERSION_FILE_NAME, MAX_BLOCK_REORG_HEIGHT, MIN_PRUNING_RETENTION,
+        PRUNED_STATE_DATABASE_KIND, STATE_DATABASE_KIND,
+    },
     service::finalized_state::restorable_db_versions,
-    state_database_format_version_in_code, BoxError,
+    state_database_format_version_in_code, BoxError, StateInitError,
 };
 
 /// Configuration for the state service.
@@ -82,6 +85,18 @@ pub struct Config {
     /// [`cache_dir`]: struct.Config.html#structfield.cache_dir
     pub ephemeral: bool,
 
+    /// The number of recent finalized block bodies to retain, or `None` for archive operation.
+    ///
+    /// Defaults to `None`. The minimum is 10,000 on Mainnet and Testnet, or
+    /// [`MAX_BLOCK_REORG_HEIGHT`] + 1 on Regtest. Zero is invalid.
+    ///
+    /// Pruning-enabled databases use `state-pruned/vN/<network>`, underneath `cache_dir`.
+    /// Existing archives require an explicit stopped-node move into `state-pruned` before
+    /// enabling pruning; startup refuses to move them automatically. New pruning state starts
+    /// isolated. Disabling pruning keeps that directory and succeeds only while all bodies remain.
+    /// After deletion, restore an archive snapshot or fully resync in a separate cache directory.
+    pub prune_blocks_older_than: Option<u32>,
+
     /// Whether to cache non-finalized blocks on disk to be restored when Zebra restarts.
     ///
     /// Set to `true` by default. If this is set to `false`, Zebra will irrecoverably drop
@@ -135,6 +150,25 @@ fn gen_temp_path(prefix: &str) -> PathBuf {
 }
 
 impl Config {
+    /// Rejects retention windows that cannot safely serve this network.
+    pub(crate) fn validate_pruning(&self, network: &Network) -> Result<(), StateInitError> {
+        let Some(configured) = self.prune_blocks_older_than else {
+            return Ok(());
+        };
+        let minimum = if network.is_regtest() {
+            MAX_BLOCK_REORG_HEIGHT + 1
+        } else {
+            MIN_PRUNING_RETENTION
+        };
+        if configured < minimum {
+            return Err(StateInitError::InvalidPruningRetention {
+                configured,
+                minimum,
+            });
+        }
+        Ok(())
+    }
+
     /// Returns the path for the database, based on the kind, major version and network.
     /// Each incompatible database format or network gets its own unique path.
     pub fn db_path(
@@ -155,6 +189,60 @@ impl Config {
                 .join(major_version)
                 .join(net_dir)
         }
+    }
+
+    /// Returns the existing state database kind, or the configured kind for a new database.
+    ///
+    /// Archives and pruning-enabled state share one format version and upgrade sequence.
+    /// An existing `state-pruned` database stays selected when pruning is disabled, so startup
+    /// checks its body availability instead of creating a fresh archive.
+    /// Secondary readers must use this kind with [`Self::db_path`] and
+    /// [`state_database_format_version_in_code`].
+    ///
+    /// Returns an error on inaccessible paths, on coexisting archive and pruned databases, and
+    /// on a pruned database from the previous major version, which is never reused.
+    /// This lookup never creates, moves, or opens a database.
+    pub fn state_database_kind(&self, network: &Network) -> Result<&'static str, StateInitError> {
+        self.state_database_kind_for_version(state_database_format_version_in_code().major, network)
+    }
+
+    pub(crate) fn state_database_kind_for_version(
+        &self,
+        major_version: u64,
+        network: &Network,
+    ) -> Result<&'static str, StateInitError> {
+        if !self.ephemeral {
+            let previous_major = major_version.saturating_sub(1);
+            let exists = |kind: &str, version: u64| {
+                let path = self.db_path(kind, version, network);
+                match path.try_exists() {
+                    Ok(exists) => Ok((exists, path)),
+                    Err(source) => Err(StateInitError::DatabaseAccess {
+                        path,
+                        source: source.into(),
+                    }),
+                }
+            };
+            // An archive of the previous major is reused by the ordinary upgrade.
+            let archive = exists(STATE_DATABASE_KIND, major_version)?.0
+                || exists(STATE_DATABASE_KIND, previous_major)?.0;
+            let pruned = exists(PRUNED_STATE_DATABASE_KIND, major_version)?.0;
+            let (old_pruned, path) = exists(PRUNED_STATE_DATABASE_KIND, previous_major)?;
+            if old_pruned && previous_major != major_version {
+                return Err(StateInitError::UnsupportedPrunedState { path });
+            }
+            match (archive, pruned) {
+                (true, true) => return Err(StateInitError::ConflictingStateDirectories),
+                (true, false) => return Ok(STATE_DATABASE_KIND),
+                (false, true) => return Ok(PRUNED_STATE_DATABASE_KIND),
+                (false, false) => {}
+            }
+        }
+        Ok(if self.prune_blocks_older_than.is_some() {
+            PRUNED_STATE_DATABASE_KIND
+        } else {
+            STATE_DATABASE_KIND
+        })
     }
 
     /// Returns the path for the non-finalized state backup directory, based on the network.
@@ -200,6 +288,7 @@ impl Default for Config {
         Self {
             cache_dir: default_cache_dir(),
             ephemeral: false,
+            prune_blocks_older_than: None,
             should_backup_non_finalized_state: true,
             delete_old_database: true,
             debug_stop_at_height: None,
@@ -405,7 +494,7 @@ pub fn state_database_format_version_on_disk(
 ) -> Result<Option<Version>, BoxError> {
     database_format_version_on_disk(
         config,
-        STATE_DATABASE_KIND,
+        config.state_database_kind(network)?,
         state_database_format_version_in_code().major,
         network,
     )
@@ -513,7 +602,7 @@ pub(crate) mod hidden {
     ) -> Result<(), BoxError> {
         write_database_format_version_to_disk(
             config,
-            STATE_DATABASE_KIND,
+            config.state_database_kind(network)?,
             state_database_format_version_in_code().major,
             changed_version,
             network,

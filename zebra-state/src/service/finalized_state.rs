@@ -37,7 +37,7 @@ use zebra_db::{
 };
 
 use crate::{
-    constants::{state_database_format_version_in_code, STATE_DATABASE_KIND},
+    constants::state_database_format_version_in_code,
     error::CommitCheckpointVerifiedError,
     request::{FinalizableBlock, FinalizedBlock, Treestate},
     service::{check, ChainTipBlock, QueuedCheckpointVerified},
@@ -189,7 +189,7 @@ impl FinalizedState {
     ) -> Result<Self, StateInitError> {
         let db = ZebraDb::new(
             config,
-            STATE_DATABASE_KIND,
+            config.state_database_kind(network)?,
             &state_database_format_version_in_code(),
             network,
             debug_skip_format_upgrades,

@@ -14,9 +14,9 @@ use super::super::{
     STATE_COLUMN_FAMILIES_IN_CODE,
 };
 use crate::{
-    constants::STATE_DATABASE_KIND, init_read_only, state_database_format_version_in_code,
-    CheckpointVerifiedBlock, Config, HistoryCapabilities, ReadRequest, ReadResponse,
-    StateInitError,
+    constants::{PRUNED_STATE_DATABASE_KIND, STATE_DATABASE_KIND},
+    init_read_only, state_database_format_version_in_code, CheckpointVerifiedBlock, Config,
+    HistoryCapabilities, ReadRequest, ReadResponse, StateInitError, MIN_PRUNING_RETENTION,
 };
 
 fn open(config: &Config, read_only: bool) -> Result<FinalizedState, StateInitError> {
@@ -774,4 +774,341 @@ fn recent_address_checks_reject_an_unavailable_required_window() {
     let (_sender, receiver) = crossbeam_channel::bounded(1);
     let error = Upgrade.validate(&state.db, &receiver).unwrap().unwrap_err();
     assert!(error.contains("require unavailable block history"));
+}
+
+#[test]
+fn invalid_pruning_retention_does_not_create_a_cache_directory() {
+    let _init_guard = zebra_test::init();
+    let cache = tempfile::tempdir().unwrap();
+    let config = Config {
+        cache_dir: cache.path().join("invalid-pruning"),
+        prune_blocks_older_than: Some(MIN_PRUNING_RETENTION - 1),
+        ..Config::default()
+    };
+    for read_only in [false, true] {
+        let low_level = DiskDb::new(
+            &config,
+            STATE_DATABASE_KIND,
+            &state_database_format_version_in_code(),
+            &Network::Mainnet,
+            STATE_COLUMN_FAMILIES_IN_CODE
+                .iter()
+                .map(ToString::to_string),
+            read_only,
+        );
+        assert!(matches!(
+            low_level,
+            Err(StateInitError::InvalidPruningRetention { .. })
+        ));
+        assert!(!config.cache_dir.exists());
+        assert!(matches!(
+            open(&config, read_only),
+            Err(StateInitError::InvalidPruningRetention { .. })
+        ));
+        assert!(!config.cache_dir.exists());
+    }
+}
+
+#[test]
+fn coexisting_state_kinds_never_choose_or_overwrite_either_database() {
+    let _guard = zebra_test::init();
+    let network = Network::Mainnet;
+    let cache = tempfile::tempdir().unwrap();
+    let mut config = Config {
+        cache_dir: cache.path().to_path_buf(),
+        ..Config::default()
+    };
+    let archive = populated(&config);
+    let archive_path = archive.db.path().to_path_buf();
+    drop(archive);
+    let major = state_database_format_version_in_code().major;
+    let pruned_path = config.db_path(PRUNED_STATE_DATABASE_KIND, major, &network);
+    std::fs::create_dir_all(&pruned_path).unwrap();
+    std::fs::write(pruned_path.join("operator-data"), b"untouched").unwrap();
+    for retention in [None, Some(MIN_PRUNING_RETENTION)] {
+        config.prune_blocks_older_than = retention;
+        for read_only in [false, true] {
+            assert!(matches!(
+                open(&config, read_only),
+                Err(StateInitError::ConflictingStateDirectories)
+            ));
+        }
+        assert!(crate::state_database_format_version_on_disk(&config, &network).is_err());
+        assert!(archive_path.join("CURRENT").exists());
+        assert_eq!(
+            std::fs::read(pruned_path.join("operator-data")).unwrap(),
+            b"untouched"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn state_kind_existence_errors_fail_closed_before_archive_activation() {
+    let _guard = zebra_test::init();
+    let cache = tempfile::tempdir().unwrap();
+    let mut config = Config {
+        cache_dir: cache.path().to_path_buf(),
+        ..Config::default()
+    };
+    let archive = populated(&config);
+    let archive_path = archive.db.path().to_path_buf();
+    drop(archive);
+    // A real filesystem lookup failure, independent of uid/permission-test privileges.
+    std::os::unix::fs::symlink("state-pruned", cache.path().join("state-pruned")).unwrap();
+    for retention in [None, Some(MIN_PRUNING_RETENTION)] {
+        config.prune_blocks_older_than = retention;
+        for read_only in [false, true] {
+            assert!(matches!(
+                open(&config, read_only),
+                Err(StateInitError::DatabaseAccess { .. })
+            ));
+        }
+        assert!(config.state_database_kind(&Network::Mainnet).is_err());
+        assert!(archive_path.join("CURRENT").exists());
+    }
+}
+
+#[test]
+fn complete_pruned_kind_can_disable_pruning_without_moving_or_losing_state() {
+    let _guard = zebra_test::init();
+    let cache = tempfile::tempdir().unwrap();
+    let mut config = Config {
+        cache_dir: cache.path().to_path_buf(),
+        prune_blocks_older_than: Some(MIN_PRUNING_RETENTION),
+        ..Config::default()
+    };
+    let state = populated(&config);
+    let tip = state.db.tip();
+    drop(state);
+    config.prune_blocks_older_than = None;
+    for read_only in [false, true] {
+        let state = open(&config, read_only).unwrap();
+        assert_eq!(
+            state.db.format_version_in_code(),
+            state_database_format_version_in_code()
+        );
+        assert_eq!(state.db.db_kind(), PRUNED_STATE_DATABASE_KIND);
+        assert_eq!(state.db.tip(), tip);
+        assert!(!state.db.history_capabilities().unwrap().is_pruned());
+        assert!(!config
+            .db_path(
+                STATE_DATABASE_KIND,
+                state_database_format_version_in_code().major,
+                &Network::Mainnet
+            )
+            .exists());
+    }
+}
+
+#[test]
+fn external_readers_follow_activation_without_moving_the_archive_themselves() {
+    let _guard = zebra_test::init();
+    let cache = tempfile::tempdir().unwrap();
+    let mut config = Config {
+        cache_dir: cache.path().to_path_buf(),
+        ..Config::default()
+    };
+    let archive = populated(&config);
+    let tip = archive.db.tip();
+    let archive_path = archive.db.path().to_path_buf();
+    drop(archive);
+    config.prune_blocks_older_than = Some(MIN_PRUNING_RETENTION);
+    let reader = open(&config, true).unwrap();
+    assert_eq!(reader.db.path(), archive_path);
+    assert_eq!(reader.db.tip(), tip);
+    assert_eq!(
+        config.state_database_kind(&Network::Mainnet).unwrap(),
+        STATE_DATABASE_KIND
+    );
+    drop(reader);
+    assert!(matches!(
+        open(&config, false),
+        Err(StateInitError::PruningRequiresIsolatedState { .. })
+    ));
+    let version = state_database_format_version_in_code();
+    let isolated_path =
+        config.db_path(PRUNED_STATE_DATABASE_KIND, version.major, &Network::Mainnet);
+    assert!(!isolated_path.exists());
+    std::fs::create_dir_all(isolated_path.parent().unwrap()).unwrap();
+    std::fs::rename(&archive_path, &isolated_path).unwrap();
+    let writer = open(&config, false).unwrap();
+    let pruned_path = writer.db.path().to_path_buf();
+    assert_eq!(writer.db.db_kind(), PRUNED_STATE_DATABASE_KIND);
+    assert_eq!(writer.db.tip(), tip);
+    assert!(!archive_path.exists());
+    let kind = config.state_database_kind(&Network::Mainnet).unwrap();
+    let version = state_database_format_version_in_code();
+    assert_eq!(
+        config.db_path(kind, version.major, &Network::Mainnet),
+        pruned_path
+    );
+    crate::write_state_database_format_version_to_disk(&config, &version, &Network::Mainnet)
+        .unwrap();
+    let reader = open(&config, true).unwrap();
+    assert_eq!(reader.db.path(), pruned_path);
+    assert_eq!(reader.db.tip(), tip);
+    assert_eq!(reader.db.format_version_on_disk().unwrap(), Some(version));
+}
+
+#[test]
+fn live_archive_rejects_pruning_activation_without_moving_its_database() {
+    let _guard = zebra_test::init();
+    let cache = tempfile::tempdir().unwrap();
+    let config = Config {
+        cache_dir: cache.path().to_path_buf(),
+        ..Config::default()
+    };
+    let state = populated(&config);
+    let archive_path = state.db.path().to_path_buf();
+    let tip = state.db.tip();
+    let version = state_database_format_version_in_code();
+    let pruned_path = config.db_path(PRUNED_STATE_DATABASE_KIND, version.major, &Network::Mainnet);
+    let pruning_config = Config {
+        prune_blocks_older_than: Some(MIN_PRUNING_RETENTION),
+        ..config.clone()
+    };
+    assert!(matches!(
+        open(&pruning_config, false),
+        Err(StateInitError::PruningRequiresIsolatedState { .. })
+    ));
+    assert!(archive_path.join("CURRENT").exists());
+    assert!(!pruned_path.exists());
+    assert_eq!(state.db.tip(), tip);
+
+    // The rejected activation must leave the original primary usable.
+    let location = TransactionLocation::min_for_height(Height(3));
+    let cf = state.db.cf_handle("tx_by_loc").unwrap();
+    let body = state
+        .db
+        .get_pinned_cf(&cf, location.as_bytes())
+        .unwrap()
+        .unwrap();
+    state
+        .db
+        .put_cf(&cf, location.as_bytes(), body.as_ref())
+        .unwrap();
+    assert!(state.db.block(Height(3).into()).unwrap().is_some());
+    drop(body);
+    drop(state);
+    let restarted = open(&config, false).unwrap();
+    assert_eq!(restarted.db.path(), archive_path);
+    assert_eq!(restarted.db.tip(), tip);
+}
+
+#[test]
+fn pruning_activation_refuses_archives_before_any_previous_major_reuse() {
+    let _guard = zebra_test::init();
+    let cache = tempfile::tempdir().unwrap();
+    let mut config = Config {
+        cache_dir: cache.path().to_path_buf(),
+        ..Config::default()
+    };
+    let version = state_database_format_version_in_code();
+    let mut previous = version.clone();
+    previous.major -= 1;
+    let primary = DiskDb::new(
+        &config,
+        STATE_DATABASE_KIND,
+        &previous,
+        &Network::Mainnet,
+        [],
+        false,
+    )
+    .unwrap();
+    let previous_path = primary.path().to_path_buf();
+    config.prune_blocks_older_than = Some(MIN_PRUNING_RETENTION);
+    assert!(matches!(
+        open(&config, false),
+        Err(StateInitError::PruningRequiresIsolatedState { .. })
+    ));
+    assert!(previous_path.join("CURRENT").exists());
+    assert!(!config
+        .db_path(STATE_DATABASE_KIND, version.major, &Network::Mainnet)
+        .exists());
+    assert!(!config
+        .db_path(PRUNED_STATE_DATABASE_KIND, version.major, &Network::Mainnet)
+        .exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn inaccessible_pruned_kind_directory_does_not_activate_or_hide_an_archive() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _guard = zebra_test::init();
+    let cache = tempfile::tempdir().unwrap();
+    let config = Config {
+        cache_dir: cache.path().to_path_buf(),
+        prune_blocks_older_than: Some(MIN_PRUNING_RETENTION),
+        ..Config::default()
+    };
+    let archive_config = Config {
+        prune_blocks_older_than: None,
+        ..config.clone()
+    };
+    let archive = populated(&archive_config);
+    let archive_path = archive.db.path().to_path_buf();
+    drop(archive);
+    let pruned_kind = cache.path().join(PRUNED_STATE_DATABASE_KIND);
+    std::fs::create_dir(&pruned_kind).unwrap();
+    let permissions = std::fs::metadata(&pruned_kind).unwrap().permissions();
+    std::fs::set_permissions(&pruned_kind, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let permission_check = std::fs::read_dir(&pruned_kind);
+    let result = open(&config, false);
+    std::fs::set_permissions(&pruned_kind, permissions).unwrap();
+    // Privileged processes can bypass discretionary permissions; the symlink-loop case is
+    // independent of that privilege and still covers a real filesystem lookup failure.
+    if permission_check.is_ok() {
+        return;
+    }
+    let StateInitError::DatabaseAccess { source, .. } = result.unwrap_err() else {
+        panic!("an inaccessible pruning directory must propagate its lookup error");
+    };
+    assert_eq!(
+        source.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(archive_path.join("CURRENT").exists());
+    assert!(!pruned_kind
+        .join(format!(
+            "v{}",
+            state_database_format_version_in_code().major
+        ))
+        .exists());
+}
+
+#[tokio::test]
+async fn pruned_state_from_the_previous_major_is_refused_and_left_on_disk() {
+    let _guard = zebra_test::init();
+    let network = Network::Mainnet;
+    let cache = tempfile::tempdir().unwrap();
+    let mut config = Config {
+        cache_dir: cache.path().to_path_buf(),
+        ..Config::default()
+    };
+    let major = state_database_format_version_in_code().major;
+    let old_path = config.db_path(PRUNED_STATE_DATABASE_KIND, major - 1, &network);
+    std::fs::create_dir_all(&old_path).unwrap();
+    std::fs::write(old_path.join("operator-data"), b"untouched").unwrap();
+    for retention in [None, Some(MIN_PRUNING_RETENTION)] {
+        config.prune_blocks_older_than = retention;
+        for read_only in [false, true] {
+            assert!(matches!(
+                open(&config, read_only),
+                Err(StateInitError::UnsupportedPrunedState { path }) if path == old_path
+            ));
+        }
+        assert!(config.state_database_kind(&network).is_err());
+        crate::check_and_delete_old_state_databases(&config, &network)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(old_path.join("operator-data")).unwrap(),
+            b"untouched"
+        );
+        for kind in [STATE_DATABASE_KIND, PRUNED_STATE_DATABASE_KIND] {
+            assert!(!config.db_path(kind, major, &network).exists());
+        }
+    }
 }
