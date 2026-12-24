@@ -6,7 +6,6 @@ use std::{
     sync::Arc,
 };
 
-use chrono::Utc;
 use hex::ToHex;
 use tower::buffer::Buffer;
 use zebra_chain::transparent::{PqFormat, PqScheme};
@@ -23,8 +22,7 @@ use zebra_chain::{
 use zebra_network::address_book_peers::MockAddressBookPeers;
 use zebra_node_services::BoxError;
 use zebra_state::{
-    AddressUtxos, MinedTx, OutputLocation, PqKeyUtxos, ReadRequest, ReadResponse,
-    TransactionLocation,
+    AddressUtxos, OutputLocation, PqKeyUtxos, ReadRequest, ReadResponse, TransactionLocation,
 };
 use zebra_test::mock_service::{MockService, PanicAssertion};
 
@@ -1401,21 +1399,30 @@ async fn gettxout_returns_null_for_a_pq_output() {
         Height(0),
     ));
     let txid = tx.hash();
-    let mined_tx = || {
-        ReadResponse::Transaction(Some(MinedTx::new(
-            tx.clone(),
-            Height(5),
-            6,
-            Utc::now(),
-            block::Hash([0x10; 32]),
-        )))
+    let outpoint = |index| transparent::OutPoint { hash: txid, index };
+    let unspent = |utxo| {
+        ReadResponse::UnspentOutput(Some(zebra_state::OutputWithMetadata {
+            utxo,
+            transaction_version: Some(tx.version()),
+            confirmations: 6,
+            best_chain_tip_hash: block::Hash([0x10; 32]),
+        }))
     };
 
     let pq_output = {
         let rpc = rpc.clone();
         tokio::spawn(async move { rpc.get_tx_out(txid.encode_hex(), 1, Some(false)).await })
     };
-    answer(&mut read_state, ReadRequest::Transaction(txid), mined_tx()).await;
+    answer(
+        &mut read_state,
+        ReadRequest::UnspentOutput(outpoint(1)),
+        unspent(transparent::Utxo::new_pq(
+            pq_coin(lock([0xa; 32]), 7_000),
+            Height(5),
+            false,
+        )),
+    )
+    .await;
     assert_eq!(
         pq_output.await.unwrap().expect("the request is valid").0,
         None
@@ -1425,14 +1432,10 @@ async fn gettxout_returns_null_for_a_pq_output() {
     // The legacy output of the same transaction is unspent.
     let legacy_output =
         tokio::spawn(async move { rpc.get_tx_out(txid.encode_hex(), 0, Some(false)).await });
-    answer(&mut read_state, ReadRequest::Transaction(txid), mined_tx()).await;
     answer(
         &mut read_state,
-        ReadRequest::IsTransparentOutputSpent(transparent::OutPoint {
-            hash: txid,
-            index: 0,
-        }),
-        ReadResponse::IsTransparentOutputSpent(false),
+        ReadRequest::UnspentOutput(outpoint(0)),
+        unspent(transparent::Utxo::new(t_output(5_000), Height(5), false)),
     )
     .await;
     assert!(legacy_output

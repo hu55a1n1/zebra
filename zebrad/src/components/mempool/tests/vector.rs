@@ -4030,7 +4030,7 @@ async fn mempool_enforces_standard_transaction_size_limit() -> Result<(), Report
         let utxos = utxos.clone();
         async move {
             let rsp = match req {
-                zs::Request::Transaction(_) => zs::Response::Transaction(None),
+                zs::Request::KnownTransaction(_) => zs::Response::KnownTransaction(false),
                 zs::Request::Tip => {
                     zs::Response::Tip(Some((Height(nu8 - 1), block::Hash([9; 32]))))
                 }
@@ -4365,7 +4365,7 @@ async fn mempool_chains_unmined_pq_spends_and_rejects_cross_kind_unmined_spends(
         let chain_utxo = chain_utxo.clone();
         async move {
             let rsp = match req {
-                zs::Request::Transaction(_) => zs::Response::Transaction(None),
+                zs::Request::KnownTransaction(_) => zs::Response::KnownTransaction(false),
                 zs::Request::Tip => {
                     zs::Response::Tip(Some((Height(nu8 - 1), block::Hash([9; 32]))))
                 }

@@ -172,6 +172,9 @@ pub enum Response {
     /// Response to [`Request::Transaction`] with the specified transaction.
     Transaction(Option<Arc<Transaction>>),
 
+    /// Response to [`Request::KnownTransaction`], independent of body availability.
+    KnownTransaction(bool),
+
     /// Response to [`Request::AnyChainTransaction`] with the specified transaction.
     AnyChainTransaction(Option<AnyTx>),
 
@@ -307,6 +310,19 @@ impl From<AnyTx> for Arc<Transaction> {
             AnyTx::Side((tx, _)) => tx,
         }
     }
+}
+
+/// An unspent output and RPC metadata from one best-chain view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputWithMetadata {
+    /// The output, creation height, and coinbase flag.
+    pub utxo: transparent::Utxo,
+    /// The creating transaction's version, or `None` if its body is unavailable.
+    pub transaction_version: Option<u32>,
+    /// The number of confirmations at the captured tip.
+    pub confirmations: u32,
+    /// The best-chain tip used to compute confirmations and check spentness.
+    pub best_chain_tip_hash: block::Hash,
 }
 
 /// Information about a transaction in the best chain
@@ -602,6 +618,9 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::Transaction`] with the specified transaction.
     Transaction(Option<MinedTx>),
 
+    /// Response to [`ReadRequest::KnownTransaction`], independent of body availability.
+    KnownTransaction(bool),
+
     /// Response to [`Request::Transaction`] with the specified transaction.
     AnyChainTransaction(Option<AnyTx>),
 
@@ -781,8 +800,8 @@ pub enum ReadResponse {
     /// Response to [`ReadRequest::NonFinalizedBlocksListener`]
     NonFinalizedBlocksListener(NonFinalizedBlocksListener),
 
-    /// Response to [`ReadRequest::IsTransparentOutputSpent`]
-    IsTransparentOutputSpent(bool),
+    /// Response to [`ReadRequest::UnspentOutput`], or `None` for a spent or unknown output.
+    UnspentOutput(Option<OutputWithMetadata>),
 }
 
 /// A structure with the information needed from the state to build a `getblocktemplate` RPC response.
@@ -859,6 +878,7 @@ impl TryFrom<ReadResponse> for Response {
             ReadResponse::Transaction(tx_info) => {
                 Ok(Response::Transaction(tx_info.map(|tx_info| tx_info.tx)))
             }
+            ReadResponse::KnownTransaction(known) => Ok(Response::KnownTransaction(known)),
             ReadResponse::AnyChainTransaction(tx) => Ok(Response::AnyChainTransaction(tx)),
             ReadResponse::UnspentBestChainUtxo(utxo) => Ok(Response::UnspentBestChainUtxo(utxo)),
 
@@ -899,7 +919,7 @@ impl TryFrom<ReadResponse> for Response {
             | ReadResponse::MiningCandidateChanges(_)
             | ReadResponse::BestChainNextDifficulty(_)
             | ReadResponse::NonFinalizedBlocksListener(_)
-            | ReadResponse::IsTransparentOutputSpent(_)
+            | ReadResponse::UnspentOutput(_)
             | ReadResponse::ForkPoint(_) => {
                 Err("there is no corresponding Response for this ReadResponse")
             }
