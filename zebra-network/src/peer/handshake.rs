@@ -71,6 +71,7 @@ where
     user_agent: String,
     our_services: PeerServices,
     relay: bool,
+    is_crawler: bool,
 
     inbound_service: S,
     address_book_updater: AddressBookChangeSender,
@@ -113,6 +114,7 @@ where
             user_agent: self.user_agent.clone(),
             our_services: self.our_services,
             relay: self.relay,
+            is_crawler: self.is_crawler,
             inbound_service: self.inbound_service.clone(),
             address_book_updater: self.address_book_updater.clone(),
             inv_collector: self.inv_collector.clone(),
@@ -411,6 +413,7 @@ where
     our_services: Option<PeerServices>,
     user_agent: Option<String>,
     relay: Option<bool>,
+    is_crawler: bool,
 
     inbound_service: Option<S>,
     address_book_updater: Option<AddressBookChangeSender>,
@@ -503,6 +506,7 @@ where
             our_services: self.our_services,
             user_agent: self.user_agent,
             relay: self.relay,
+            is_crawler: self.is_crawler,
             inv_collector: self.inv_collector,
             bans_receiver: self.bans_receiver,
         }
@@ -513,6 +517,14 @@ where
     /// If this is unset, the node will not request transactions.
     pub fn want_transactions(mut self, relay: bool) -> Self {
         self.relay = Some(relay);
+        self
+    }
+
+    /// Whether this node only discovers peers and declines every inventory request.  Optional.
+    ///
+    /// If this is unset, the node answers inventory requests with its inbound service.
+    pub fn crawler(mut self, is_crawler: bool) -> Self {
+        self.is_crawler = is_crawler;
         self
     }
 
@@ -546,6 +558,7 @@ where
             user_agent,
             our_services,
             relay,
+            is_crawler: self.is_crawler,
             inbound_service,
             address_book_updater,
             inv_collector,
@@ -574,6 +587,7 @@ where
             our_services: None,
             user_agent: None,
             relay: None,
+            is_crawler: false,
             inbound_service: None,
             address_book_updater: None,
             inv_collector: None,
@@ -987,6 +1001,7 @@ where
         let user_agent = self.user_agent.clone();
         let our_services = self.our_services;
         let relay = self.relay;
+        let is_crawler = self.is_crawler;
         let minimum_peer_version = self.minimum_peer_version.clone();
         let bans_receiver = self.bans_receiver.clone();
 
@@ -1235,8 +1250,9 @@ where
                 connection_info.clone(),
                 alternate_addrs.collect(),
             );
-            // Isolated connections also omit service flags but keep their own inbound service.
-            server.is_crawler = our_services.is_empty() && !matches!(connected_addr, Isolated);
+            // Isolated connections keep their own inbound service. A full node with pruned
+            // history can also advertise no services, so the services cannot identify a crawler.
+            server.is_crawler = is_crawler && !matches!(connected_addr, Isolated);
             server.compact_recovery = compact_recovery;
             server.compact_inventory = compact_inventory;
 

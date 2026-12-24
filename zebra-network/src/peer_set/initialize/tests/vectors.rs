@@ -3210,6 +3210,23 @@ async fn crawler_does_not_advertise_block_services_or_request_transactions() {
             )
         );
 
+        // A full node that advertises no block service still requests transactions.
+        let (_pruned, pruned_book, _sender, _) = init(
+            Config {
+                local_services: PeerServices::empty(),
+                ..config.clone()
+            },
+            service_fn(|_| async { Ok(Response::Nil) }),
+            NoChainTip,
+            "/pruned/".to_owned(),
+        )
+        .await;
+        let pruned_addr = pruned_book.lock().unwrap().local_listener_socket_addr();
+        assert_eq!(
+            handshake(&network, pruned_addr).await,
+            (PeerServices::NODE_COMPACT_BLOCKS, true)
+        );
+
         let (book, crawler) = crate::init_crawler(config, NoChainTip, "/crawler/".to_owned()).await;
         let addr = book.lock().unwrap().local_listener_socket_addr();
         assert_eq!(

@@ -174,6 +174,7 @@ where
         user_agent,
         block_gossip_peer_ips,
         advertised_services,
+        false,
     )
     .await
 }
@@ -230,6 +231,7 @@ where
         user_agent,
         Vec::new(),
         PeerServices::empty(),
+        true,
     )
     .await;
 
@@ -243,6 +245,7 @@ async fn init_peer_set<S, C>(
     user_agent: String,
     block_gossip_peer_ips: Vec<IpAddr>,
     advertised_services: PeerServices,
+    is_crawler: bool,
 ) -> (
     NetworkService,
     Arc<std::sync::Mutex<AddressBook>>,
@@ -307,7 +310,8 @@ where
             .with_advertised_services(advertised_services)
             .with_user_agent(user_agent)
             .with_latest_chain_tip(latest_chain_tip.clone())
-            .want_transactions(advertised_services.contains(PeerServices::NODE_NETWORK))
+            .want_transactions(!is_crawler)
+            .crawler(is_crawler)
             .finish()
             .expect("configured all required parameters");
         (
