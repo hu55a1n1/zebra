@@ -61,7 +61,7 @@ pub use request::{
 pub use request::Spend;
 
 pub use response::{
-    AnyTx, GetBlockTemplateChainInfo, HistoryCapabilities, KnownBlock, MinedTx,
+    AnyTx, BlockHeader, GetBlockTemplateChainInfo, HistoryCapabilities, KnownBlock, MinedTx,
     MiningCandidateChanges, MiningCandidateGuard, NonFinalizedBlocksListener, OutputWithMetadata,
     ReadResponse, Response,
 };

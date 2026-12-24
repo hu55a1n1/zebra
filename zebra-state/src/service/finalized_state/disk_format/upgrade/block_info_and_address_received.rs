@@ -109,6 +109,7 @@ impl DiskFormatUpgrade for Upgrade {
                         for outpoint in tx.spent_outpoints() {
                             let (tx, h, _) = db
                                 .transaction(outpoint.hash)
+                                .expect("block info reconstruction requires parent bodies")
                                 .expect("transaction should be in the database");
 
                             // Only a coinbase transaction is first in its block, and

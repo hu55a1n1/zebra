@@ -88,6 +88,7 @@ impl Arbitrary for GetBlockchainInfoResponse {
                         size_on_disk,
                         commitments,
                         pruned: false,
+                        prune_height: None,
                         chain_supply: Balance::chain_supply(balances),
                         value_pools: Balance::value_pools(balances, None),
                         nsm_value_balance: report_nsm

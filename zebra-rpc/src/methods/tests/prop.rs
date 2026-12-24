@@ -419,6 +419,12 @@ proptest! {
                         .await
                         .expect("getblockchaininfo should call mock state service with correct request")
                         .respond(zebra_state::ReadResponse::BestChainNextDifficulty(Some(Default::default())));
+
+                    state
+                        .expect_request(zebra_state::ReadRequest::HistoryCapabilities)
+                        .await
+                        .expect("history is requested after the existing chain info requests")
+                        .respond(zebra_state::ReadResponse::HistoryCapabilities(Default::default()));
                 }
             };
 
@@ -490,6 +496,12 @@ proptest! {
                         .await
                         .expect("getblockchaininfo should call mock state service with correct request")
                         .respond(zebra_state::ReadResponse::BestChainNextDifficulty(Some(Default::default())));
+
+                    state
+                        .expect_request(zebra_state::ReadRequest::HistoryCapabilities)
+                        .await
+                        .expect("history is requested after the existing chain info requests")
+                        .respond(zebra_state::ReadResponse::HistoryCapabilities(Default::default()));
                 }
             };
 
@@ -504,6 +516,8 @@ proptest! {
                     prop_assert_eq!(info.best_block_hash, block_hash);
                     prop_assert_eq!(info.size_on_disk, expected_size_on_disk);
                     prop_assert!(info.estimated_height < Height::MAX);
+                    prop_assert!(!info.pruned);
+                    prop_assert_eq!(info.prune_height, None);
 
                     // The NSM value balance is reported on its own, and is not part of the supply.
                     prop_assert_eq!(
@@ -597,6 +611,11 @@ proptest! {
                     .expect("getblockchaininfo should call mock state service with correct request")
                     .respond(zebra_state::ReadResponse::BestChainNextDifficulty(None));
 
+                    state
+                        .expect_request(zebra_state::ReadRequest::HistoryCapabilities)
+                        .await
+                        .expect("history is requested after the existing chain info requests")
+                        .respond(zebra_state::ReadResponse::HistoryCapabilities(Default::default()));
                 }
             };
 
@@ -1000,6 +1019,14 @@ fn get_blockchain_info_reports_configured_nu8() {
                     .respond(zebra_state::ReadResponse::BestChainNextDifficulty(Some(
                         Default::default(),
                     )));
+
+                state
+                    .expect_request(zebra_state::ReadRequest::HistoryCapabilities)
+                    .await
+                    .expect("getblockchaininfo should request the history capabilities")
+                    .respond(zebra_state::ReadResponse::HistoryCapabilities(
+                        Default::default(),
+                    ));
             }
         };
 

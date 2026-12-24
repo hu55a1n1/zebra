@@ -103,7 +103,7 @@ use crate::{
     queue::Queue,
     server::{
         self,
-        error::{MapError, OkOrError},
+        error::{map_body_read_error, MapError, OkOrError},
     },
 };
 
@@ -243,9 +243,13 @@ pub trait Rpc {
     /// Fund Lockbox balance in ZEC and zatoshis. It contributes to `chainSupply`.
     ///
     /// Differences from the `zcashd` reference in Zebra's [`GetBlockchainInfoResponse`]:
-    /// - `softforks` and `pruneheight` are omitted.
+    /// - `softforks` is omitted.
     /// - `chainwork` and `commitments` are `0` placeholders.
     /// - `nsmValueBalance` is added.
+    ///
+    /// The `pruned` flag reflects actual missing historical bodies. When true, `pruneheight`
+    /// gives the start of the complete retained suffix; genesis remains available separately.
+    /// An archive omits `pruneheight`.
     #[method(name = "getblockchaininfo")]
     async fn get_blockchain_info(&self) -> Result<GetBlockchainInfoResponse>;
 
@@ -342,6 +346,10 @@ pub trait Rpc {
     ///
     /// V7 transactions have the same extra fields as in `getrawtransaction`.
     ///
+    /// Pruned bodies return code `-32603`, "Block not available (pruned data)", at verbosity
+    /// 0, 2, or 3. Verbosity 3 also fails if a required parent transaction was pruned.
+    /// Historical verbosity 1 remains available with complete transaction IDs.
+    ///
     /// The undocumented `chainwork` field is not returned.
     ///
     /// With verbosity>=2, v7 transaction objects include `pqvin` and `pqvout` only when the
@@ -428,6 +436,9 @@ pub trait Rpc {
     /// negative where -1 is the last known valid block". On the other hand,
     /// `lightwalletd` only uses positive heights, so Zebra does not support
     /// negative heights.
+    ///
+    /// Historical tree states remain available without transaction bodies, using retained
+    /// headers to resolve the block's identity, height, and time.
     #[method(name = "z_gettreestate")]
     async fn z_get_treestate(&self, hash_or_height: String) -> Result<GetTreestateResponse>;
 
@@ -476,6 +487,10 @@ pub trait Rpc {
     /// Verbose v7 transaction output includes `pqvin` and `pqvout` only when the
     /// transaction has post-quantum inputs or outputs. Each `pqvout[].n` continues the
     /// output numbering after the legacy outputs.
+    ///
+    /// A known pruned transaction returns code `-32603`,
+    /// "Transaction not available (pruned data)", with or without `blockhash`.
+    /// Unknown transactions still return code `-5`; mempool and retained bodies remain available.
     #[method(name = "getrawtransaction")]
     async fn get_raw_transaction(
         &self,
@@ -1723,8 +1738,9 @@ where
             .clone()
             .oneshot(zebra_state::ReadRequest::AnyChainRawTransaction(txid))
             .await
-            .map_misc_error()?
-        {
+            .map_err(|error| {
+                map_body_read_error(error, "Transaction not available (pruned data)")
+            })? {
             zebra_state::ReadResponse::RawTransaction(Some(hex)) => {
                 Ok(GetRawTransactionResponse::Raw(hex))
             }
@@ -1740,33 +1756,28 @@ where
         &self,
         hash_or_height: HashOrHeight,
     ) -> Result<(Arc<block::Header>, block::Hash, Height)> {
-        let header_response = match self
+        // Operational and corruption errors keep `LegacyCode::Misc` (-1).
+        let zebra_state::ReadResponse::BlockHeader(header) = self
             .read_state
             .clone()
             .ready()
             .and_then(|service| service.call(zebra_state::ReadRequest::BlockHeader(hash_or_height)))
             .await
-        {
-            Ok(response) => response,
-            // `ReadStateService` signals an unknown header with this message rather than an
-            // `Option`; preserve operational and corruption errors as `LegacyCode::Misc` (-1).
-            Err(error) if error.to_string() == "block hash or height not found" => {
-                // Reference for the legacy error code:
-                // <https://github.com/zcash/zcash/blob/99ad6fdc3a549ab510422820eea5e5ce9f60a5fd/src/rpc/blockchain.cpp#L629>
-                return Err(BLOCK_NOT_IN_MAIN_CHAIN)
-                    .map_error(server::error::LegacyCode::InvalidParameter);
-            }
-            Err(error) => return Err(error).map_misc_error(),
+            .map_misc_error()?
+        else {
+            unreachable!("unmatched response to a BlockHeader request");
         };
-        let zebra_state::ReadResponse::BlockHeader {
+        // Reference for the legacy error code:
+        // <https://github.com/zcash/zcash/blob/99ad6fdc3a549ab510422820eea5e5ce9f60a5fd/src/rpc/blockchain.cpp#L629>
+        let zebra_state::BlockHeader {
             header,
             hash,
             height,
             ..
-        } = header_response
-        else {
-            unreachable!("unmatched response to a BlockHeader request");
-        };
+        } = header.ok_or_error(
+            server::error::LegacyCode::InvalidParameter,
+            BLOCK_NOT_IN_MAIN_CHAIN,
+        )?;
 
         Ok((header, hash, height))
     }
@@ -1938,6 +1949,16 @@ where
             (size_on_disk, tip, value_balance, difficulty)
         };
 
+        let zebra_state::ReadResponse::HistoryCapabilities(history) = self
+            .read_state
+            .clone()
+            .oneshot(zebra_state::ReadRequest::HistoryCapabilities)
+            .await
+            .map_misc_error()?
+        else {
+            unreachable!("unmatched response to a HistoryCapabilities request");
+        };
+
         let now = Utc::now();
         let latest_tip = self.latest_chain_tip.best_tip_height_and_block_time();
         let initial_block_download_complete =
@@ -2012,7 +2033,10 @@ where
             verification_progress,
             // TODO: store work in the finalized state for each height (#7109)
             chain_work: 0,
-            pruned: false,
+            pruned: history.is_pruned(),
+            prune_height: history
+                .is_pruned()
+                .then_some(history.lowest_retained_height),
             size_on_disk,
             // TODO: Investigate whether this needs to be implemented (it's sprout-only in zcashd)
             commitments: 0,
@@ -2158,7 +2182,7 @@ where
                 .clone()
                 .oneshot(request)
                 .await
-                .map_misc_error()?;
+                .map_err(|error| map_body_read_error(error, "Block not available (pruned data)"))?;
 
             match response {
                 zebra_state::ReadResponse::RawBlock(Some(block)) => {
@@ -2233,11 +2257,13 @@ where
                     .clone()
                     .oneshot(zebra_state::ReadRequest::SpentOutputs(hash_or_height))
                     .await
-                    .map_misc_error()?;
+                    .map_err(|error| {
+                        map_body_read_error(error, "Block not available (pruned data)")
+                    })?;
                 let zebra_state::ReadResponse::SpentOutputs(spent_outputs) = response else {
                     unreachable!("unmatched response to a SpentOutputs request");
                 };
-                spent_outputs.unwrap_or_default()
+                spent_outputs.ok_or_misc_error("spent output history unavailable")?
             } else {
                 HashMap::new()
             };
@@ -2267,7 +2293,9 @@ where
             }
 
             let tx_ids_response = futs.next().await.expect("`futs` should not be empty");
-            let (tx, size): (Vec<_>, Option<usize>) = match tx_ids_response.map_misc_error()? {
+            let (tx, size): (Vec<_>, Option<usize>) = match tx_ids_response
+                .map_err(|error| map_body_read_error(error, "Block not available (pruned data)"))?
+            {
                 zebra_state::ReadResponse::TransactionIdsForBlock(tx_ids) => (
                     tx_ids
                         .ok_or_misc_error("block not found")?
@@ -2433,31 +2461,33 @@ where
                 // Reference for the legacy error code:
                 // <https://github.com/zcash/zcash/blob/99ad6fdc3a549ab510422820eea5e5ce9f60a5fd/src/rpc/blockchain.cpp#L629>
                 .map_error(server::error::LegacyCode::InvalidParameter)?;
-        let zebra_state::ReadResponse::BlockHeader {
-            header,
-            hash,
-            height,
-            next_block_hash,
-        } = self
+        let not_found = || {
+            ErrorObject::owned(
+                // Preserve the hash/height distinction used by `getblock`.
+                i32::from(if hash_or_height.hash().is_some() {
+                    server::error::LegacyCode::InvalidAddressOrKey
+                } else {
+                    server::error::LegacyCode::InvalidParameter
+                }),
+                "block height not in best chain",
+                None::<()>,
+            )
+        };
+        let zebra_state::ReadResponse::BlockHeader(header) = self
             .read_state
             .clone()
             .oneshot(zebra_state::ReadRequest::BlockHeader(hash_or_height))
             .await
-            .map_err(|_| "block height not in best chain")
-            .map_error(
-                // ## Compatibility with `zcashd`.
-                //
-                // Since this function is reused by getblock(), we return the errors
-                // expected by it (they differ whether a hash or a height was passed).
-                if hash_or_height.hash().is_some() {
-                    server::error::LegacyCode::InvalidAddressOrKey
-                } else {
-                    server::error::LegacyCode::InvalidParameter
-                },
-            )?
+            .map_err(|_| not_found())?
         else {
             panic!("unexpected response to BlockHeader request")
         };
+        let zebra_state::BlockHeader {
+            header,
+            hash,
+            height,
+            next_block_hash,
+        } = header.ok_or_else(not_found)?;
 
         let response = if !verbose {
             GetBlockHeaderResponse::Raw(HexData(header.zcash_serialize_to_vec().map_misc_error()?))
@@ -2773,8 +2803,9 @@ where
             .clone()
             .oneshot(zebra_state::ReadRequest::AnyChainTransaction(txid))
             .await
-            .map_misc_error()?
-        {
+            .map_err(|error| {
+                map_body_read_error(error, "Transaction not available (pruned data)")
+            })? {
             zebra_state::ReadResponse::AnyChainTransaction(Some(tx)) => Ok(
                 if let Some((caller_block_hash, in_best_chain)) = caller_block_context {
                     // Use the caller-provided block context to avoid TOCTOU races
@@ -4732,8 +4763,15 @@ pub struct GetBlockchainInfoResponse {
     #[serde(rename = "chainwork")]
     chain_work: u64,
 
-    /// Whether this node is pruned, currently always false in Zebra.
+    /// Whether a historical body prefix is unavailable.
     pruned: bool,
+
+    /// The start of the complete retained body suffix, absent for an archive.
+    ///
+    /// Genesis remains available even below this height.
+    #[serde(rename = "pruneheight", skip_serializing_if = "Option::is_none")]
+    #[getter(copy)]
+    prune_height: Option<Height>,
 
     /// The estimated size of the state database's files on disk, in bytes.
     ///
@@ -4815,6 +4853,7 @@ impl Default for GetBlockchainInfoResponse {
             verification_progress: 0.0,
             chain_work: 0,
             pruned: false,
+            prune_height: None,
             size_on_disk: 0,
             commitments: 0,
             shielded_pool_freezes: BTreeMap::new(),
@@ -4843,6 +4882,7 @@ impl GetBlockchainInfoResponse {
         verification_progress: f64,
         chain_work: u64,
         pruned: bool,
+        prune_height: Option<Height>,
         size_on_disk: u64,
         commitments: u64,
     ) -> Self {
@@ -4862,6 +4902,7 @@ impl GetBlockchainInfoResponse {
             verification_progress,
             chain_work,
             pruned,
+            prune_height,
             size_on_disk,
             commitments,
             shielded_pool_freezes: BTreeMap::new(),
