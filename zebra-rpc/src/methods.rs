@@ -2263,7 +2263,8 @@ where
                 let zebra_state::ReadResponse::SpentOutputs(spent_outputs) = response else {
                     unreachable!("unmatched response to a SpentOutputs request");
                 };
-                spent_outputs.ok_or_misc_error("spent output history unavailable")?
+                // A reorg or lagging secondary can return no map without pruning any history.
+                spent_outputs.unwrap_or_default()
             } else {
                 HashMap::new()
             };
@@ -2478,7 +2479,7 @@ where
             .clone()
             .oneshot(zebra_state::ReadRequest::BlockHeader(hash_or_height))
             .await
-            .map_err(|_| not_found())?
+            .map_error(ErrorCode::InternalError)?
         else {
             panic!("unexpected response to BlockHeader request")
         };

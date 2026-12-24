@@ -744,20 +744,13 @@ async fn rpc_body_reads_preserve_operational_errors() {
         let block: Arc<Block> = zebra_test::vectors::BLOCK_MAINNET_3_BYTES
             .zcash_deserialize_into()
             .unwrap();
-        for (response, code, message) in [
-            (
-                Ok(ReadResponse::SpentOutputs(None)),
-                -1,
-                "spent output history unavailable",
-            ),
-            (
-                Err(BoxError::from(BlockReadError::BlockBodyUnavailable {
-                    height,
-                })),
-                -32603,
-                "Block not available (pruned data)",
-            ),
+        for response in [
+            Ok(ReadResponse::SpentOutputs(None)),
+            Err(BoxError::from(BlockReadError::BlockBodyUnavailable {
+                height,
+            })),
         ] {
+            let pruned = response.is_err();
             let handler = async {
                 read_state
                     .expect_request(ReadRequest::BlockHeader(block.hash().into()))
@@ -780,12 +773,58 @@ async fn rpc_body_reads_preserve_operational_errors() {
                     .expect_request(ReadRequest::SpentOutputs(block.hash().into()))
                     .await
                     .respond(response);
+                if !pruned {
+                    read_state
+                        .expect_request(ReadRequest::BlockAndSize(block.hash().into()))
+                        .await
+                        .respond(ReadResponse::BlockAndSize(Some((
+                            block.clone(),
+                            block.zcash_serialized_size(),
+                        ))));
+                    read_state
+                        .expect_request(ReadRequest::OrchardTree(block.hash().into()))
+                        .await
+                        .respond(ReadResponse::OrchardTree(Some(Default::default())));
+                    read_state
+                        .expect_request(ReadRequest::IronwoodTree(block.hash().into()))
+                        .await
+                        .respond(ReadResponse::IronwoodTree(Some(Default::default())));
+                    for hash in [block.header.previous_block_hash, block.hash()] {
+                        read_state
+                            .expect_request(ReadRequest::BlockInfo(hash.into()))
+                            .await
+                            .respond(ReadResponse::BlockInfo(None));
+                    }
+                }
             };
             let (response, _) =
                 tokio::join!(rpc.get_block(block.hash().to_string(), Some(3)), handler);
-            let error = response.unwrap_err();
-            assert_eq!(error.code(), code);
-            assert_eq!(error.message(), message);
+            if pruned {
+                let error = response.unwrap_err();
+                assert_eq!(error.code(), -32603);
+                assert_eq!(error.message(), "Block not available (pruned data)");
+            } else {
+                // A reorg or lagging secondary omits prevouts and fees rather than failing.
+                let GetBlockResponse::Object(body) = response.unwrap() else {
+                    panic!("verbosity three returns a block object");
+                };
+                assert_eq!(body.tx.len(), block.transactions.len());
+                for (tx, source) in body.tx.iter().zip(&block.transactions) {
+                    let GetBlockTransaction::Object(tx) = tx else {
+                        panic!("verbosity three returns transaction objects");
+                    };
+                    if source.spent_outpoints().next().is_some() {
+                        assert_eq!(tx.fee(), None);
+                    }
+                    assert!(tx.inputs.iter().all(|input| !matches!(
+                        input,
+                        Input::NonCoinbase {
+                            prevout: Some(_),
+                            ..
+                        }
+                    )));
+                }
+            }
         }
         rpc_tx_queue.abort();
     })
@@ -1719,7 +1758,7 @@ pub(super) async fn getblock_with_block_info(
         read_state
             .expect_request(ReadRequest::SpentOutputs(block_hash.into()))
             .await
-            .respond(ReadResponse::SpentOutputs(Some(Default::default())));
+            .respond(ReadResponse::SpentOutputs(None));
     }
 
     if verbosity == 1 {
