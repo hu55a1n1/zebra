@@ -333,6 +333,52 @@ async fn outbound_non_serving_peers_are_limited_at_tip() {
     .expect("a closed non-serving connection frees its outbound slot");
 }
 
+/// Cached alternate listeners retain the service mask received in the version message.
+#[tokio::test]
+async fn alternate_listener_cache_preserves_advertised_services() {
+    let _init_guard = zebra_test::init();
+    timeout(TEST_TIMEOUT, async {
+        for services in [PeerServices::empty(), PeerServices::NODE_NETWORK] {
+            let network = Network::Mainnet;
+            let handshake = Handshake::builder()
+                .with_config(Config {
+                    network: network.clone(),
+                    ..Config::default()
+                })
+                .with_inbound_service(service_fn(|_req| async {
+                    Ok::<Response, BoxError>(Response::Nil)
+                }))
+                .finish()
+                .expect("the config and inbound service are set");
+            let (local, remote) = tokio::io::duplex(65536);
+            let _remote_peer =
+                AbortOnDropHandle::new(spawn_remote_peer(remote, &network, services));
+            let mut client = handshake
+                .oneshot(HandshakeRequest {
+                    data_stream: local,
+                    connected_addr: ConnectedAddr::new_inbound_direct(
+                        "127.0.0.2:41234".parse().unwrap(),
+                    ),
+                    connection_tracker: ActiveConnectionCounter::new_counter().track_connection(),
+                })
+                .await
+                .expect("inbound handshakes accept pruned peers");
+            // Keep the client alive: dropping it shuts down the connection before the reply.
+            let response = client.ready().await.unwrap().call(Request::Peers).await;
+            let Response::Peers(peers) = response.unwrap() else {
+                panic!("peer requests return cached listener addresses");
+            };
+
+            assert!(!peers.is_empty());
+            for peer in peers {
+                assert_eq!(peer.services(), Some(services));
+            }
+        }
+    })
+    .await
+    .expect("cached listener requests must finish within the test deadline");
+}
+
 /// Fresh handshakes acquire limited service only after the retained window is complete.
 #[tokio::test]
 async fn limited_service_handshakes_follow_tip_height() {
