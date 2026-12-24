@@ -574,3 +574,50 @@ async fn v29_cache_is_reused_without_rewriting_utxo_rows() {
     assert_eq!(balance, amount(14_000));
     assert_eq!(received, 14_000);
 }
+
+/// Deleting old block bodies keeps PQ coins readable with their kind, and spendable.
+#[test]
+fn pq_coins_stay_unspent_and_spendable_after_their_bodies_are_pruned() {
+    use crate::{
+        service::finalized_state::{DiskWriteBatch, TransactionLocation, WriteDisk},
+        BlockReadError,
+    };
+
+    let _init_guard = zebra_test::init();
+
+    let chain = pq_chain();
+    let mixed_pq = outpoint(&chain.mixed, 1);
+    // The format checks at shutdown need block bodies, so this state skips them.
+    let mut state =
+        FinalizedState::new_with_debug(&Config::ephemeral(), &Network::Mainnet, true, false)
+            .expect("state opens");
+    for block in &chain.blocks[..4] {
+        commit(&mut state, block);
+    }
+
+    let mut batch = DiskWriteBatch::new();
+    batch.zs_delete_range(
+        &state
+            .db
+            .cf_handle("tx_by_loc")
+            .expect("column family exists"),
+        TransactionLocation::min_for_height(Height(1)),
+        TransactionLocation::min_for_height(Height(3)),
+    );
+    state.db.write(batch).expect("the deletion commits");
+    assert_eq!(
+        state.db.block(Height(2).into()),
+        Err(BlockReadError::BlockBodyUnavailable { height: Height(2) })
+    );
+
+    let unspent = read::unspent_output::<Arc<Chain>>(None, &state.db, mixed_pq)
+        .expect("the output reads")
+        .expect("the PQ coin is unspent");
+    assert_eq!(
+        unspent.utxo,
+        transparent::Utxo::new_pq(pq_output(20_000, 1), Height(2), false)
+    );
+
+    commit(&mut state, &chain.blocks[4]);
+    assert!(state.db.utxo(&mixed_pq).is_none(), "the PQ input spent it");
+}

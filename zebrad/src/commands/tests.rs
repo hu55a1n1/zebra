@@ -73,6 +73,13 @@ fn pruned_network_services_clear_archive_service() {
             .unwrap();
             assert_eq!(services, expected | independent_services, "{case}");
         }
+
+        // Pruning that is configured clears archive service before the first deletion.
+        config.state.prune_blocks_older_than = Some(zebra_state::MIN_PRUNING_RETENTION);
+        let services =
+            super::start::StartCmd::network_services(&config, HistoryCapabilities::default())
+                .unwrap();
+        assert_eq!(services, independent_services);
     }
 }
 
@@ -97,5 +104,13 @@ fn pruned_history_rejects_both_sidecar_modes() {
         assert!(error
             .to_string()
             .contains("zcashd-compat requires an archive node"));
+
+        let mut pruning_config = config.clone();
+        pruning_config.state.prune_blocks_older_than = Some(zebra_state::MIN_PRUNING_RETENTION);
+        assert!(super::start::StartCmd::network_services(
+            &pruning_config,
+            HistoryCapabilities::default()
+        )
+        .is_err());
     }
 }

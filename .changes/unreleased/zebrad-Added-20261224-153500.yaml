@@ -1,0 +1,24 @@
+project: zebrad
+kind: Added
+body: >-
+  Added opt-in historical block-body pruning with `state.prune_blocks_older_than`. Archives
+  remain the default in `state/v30`. New pruning caches use `state-pruned/v30`.
+  Retention counts finalized bodies, keeps genesis, and requires at least 10,000 bodies on
+  Mainnet and Testnet or 1,001 on Regtest. A larger retention value changes future deletion only.
+  Catch-up pruning compacts deleted bodies after it clears the backlog.
+  A node with pruning enabled stops advertising `NODE_NETWORK`, answers `notfound` for
+  unavailable bodies, and rejects zcashd sidecars. Pruning keeps a restart witness and waits
+  when a bounded search finds none.
+  Monitor pruning with `state.pruning.retained.height`, `state.pruning.deleted.height.count`,
+  and `state.pruning.batch.duration_seconds`.
+time: 2026-12-24T15:35:00.000000000Z
+custom:
+  Area: state
+  Setup: Operators who enable `state.prune_blocks_older_than` on an existing archive
+  Impact: before
+  Action: >-
+    Before you enable pruning on an existing archive, stop Zebra and every direct database
+    reader, keep an archive backup outside the cache, then move `state/v30/<network>` to an
+    absent `state-pruned/v30/<network>`. Startup refuses to move the archive. After the first
+    deletion, a return to archive operation needs an archive snapshot or a full resync in a
+    separate cache directory.

@@ -1172,11 +1172,37 @@ impl DiskDb {
 
                 // Guard the lowest writable entry point before launching migrations or checks.
                 let history = db.history_capabilities()?;
-                if !read_only && history.is_pruned() {
+                if !read_only && config.prune_blocks_older_than.is_none() && history.is_pruned() {
                     return Err(StateInitError::PrunedDatabase {
                         path,
                         lowest_retained_height: history.lowest_retained_height,
                     });
+                }
+                if !read_only && history.is_pruned() {
+                    // Hold the writer lock while checking, before any caller can commit a block.
+                    let invalid_version = |source| StateInitError::HistoryRead {
+                        path: path.clone(),
+                        source,
+                    };
+                    let disk_version = database_format_version_on_disk(
+                        config,
+                        db_kind,
+                        format_version_in_code.major,
+                        network,
+                    )
+                    .map_err(invalid_version)?
+                    .ok_or_else(|| {
+                        invalid_version("pruned state requires a stored format version".into())
+                    })?;
+                    let disk_indexer = disk_version.build.contains("indexer");
+                    let running_indexer = cfg!(feature = "indexer");
+                    if disk_indexer != running_indexer {
+                        return Err(StateInitError::PrunedIndexModeMismatch {
+                            path,
+                            disk_indexer,
+                            running_indexer,
+                        });
+                    }
                 }
 
                 db.assert_default_cf_is_empty();
@@ -1324,6 +1350,26 @@ impl DiskDb {
     /// Writes `batch` to the database.
     pub(crate) fn write(&self, batch: DiskWriteBatch) -> Result<(), rocksdb::Error> {
         self.db.write(batch.batch)
+    }
+
+    /// Compacts transaction bodies below `below`, where the pruning worker deleted them.
+    ///
+    /// The range starts at the beginning of the column family, so it also covers bodies deleted
+    /// before a restart. Runs on the pruning worker, without taking the state writer's locks or
+    /// stalling writes for a flush.
+    pub(crate) fn compact_pruned_bodies(&self, below: Height) {
+        let transactions = self
+            .cf_handle("tx_by_loc")
+            .expect("transaction column family was created when opening state");
+        let mut options = rocksdb::CompactOptions::default();
+        options.set_exclusive_manual_compaction(false);
+        options.set_bottommost_level_compaction(rocksdb::BottommostLevelCompaction::ForceOptimized);
+        self.db.compact_range_cf_opt(
+            &transactions,
+            None::<&[u8]>,
+            Some(TransactionLocation::min_for_height(below).as_bytes()),
+            &options,
+        );
     }
 
     // Private methods

@@ -371,10 +371,10 @@ impl StartCmd {
         history: zebra_state::HistoryCapabilities,
     ) -> Result<zebra_network::types::PeerServices, Report> {
         let mut services = config.network.local_services;
-        if history.is_pruned() {
+        if config.state.prune_blocks_older_than.is_some() || history.is_pruned() {
             if config.zcashd_compat.enabled {
                 return Err(eyre!(
-                    "zcashd-compat requires an archive node; pruned block history is unavailable"
+                    "zcashd-compat requires an archive node; pruning is enabled or history is missing"
                 ));
             }
             services.remove(zebra_network::types::PeerServices::NODE_NETWORK);
@@ -431,6 +431,10 @@ impl StartCmd {
         } else {
             config
         };
+
+        // State initialization can prune immediately. Check the pruning config before starting
+        // services; check persisted history separately once the state is open.
+        Self::network_services(&config, zebra_state::HistoryCapabilities::default())?;
 
         let zcashd_compat_block_gossip_peer_ips = if config.zcashd_compat.enabled {
             if config.zcashd_compat.block_gossip_peer_ips.is_empty() {
