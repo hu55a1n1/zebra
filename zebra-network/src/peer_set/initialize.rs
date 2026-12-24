@@ -266,7 +266,12 @@ where
         address_book_service,
         address_metrics,
         address_book_updater_guard,
-    ) = AddressBookUpdater::spawn_with_services(&config, listen_addr, advertised_services);
+    ) = AddressBookUpdater::spawn_with_services(
+        &config,
+        listen_addr,
+        advertised_services,
+        !is_crawler,
+    );
 
     let (misbehavior_tx, misbehavior_rx) = mpsc::channel::<MisbehaviorReport>(
         // Leave enough room for a misbehaviour update on every peer connection

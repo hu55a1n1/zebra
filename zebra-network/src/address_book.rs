@@ -96,6 +96,9 @@ pub struct AddressBook {
     /// Services the local listener offers to other peers.
     local_services: PeerServices,
 
+    /// Whether address responses include the local listener. A crawler leaves it out.
+    gossips_listener: bool,
+
     /// The configured Zcash network.
     network: Network,
 
@@ -171,6 +174,7 @@ impl AddressBook {
             self_addrs: IndexMap::new(),
             local_listener: canonical_socket_addr(local_listener),
             local_services: PeerServices::NODE_NETWORK,
+            gossips_listener: true,
             network: network.clone(),
             addr_limit: constants::MAX_ADDRS_IN_ADDRESS_BOOK,
             span,
@@ -277,6 +281,11 @@ impl AddressBook {
         self
     }
 
+    pub(crate) fn with_listener_gossip(mut self, gossips_listener: bool) -> Self {
+        self.gossips_listener = gossips_listener;
+        self
+    }
+
     /// Set the local listener address. Only for use in tests.
     #[cfg(any(test, feature = "proptest-impl"))]
     pub fn set_local_listener(&mut self, addr: SocketAddr) {
@@ -301,7 +310,7 @@ impl AddressBook {
     }
 
     /// Get the active addresses in `self` in random order with sanitized timestamps,
-    /// including our local listener address if it serves blocks.
+    /// including our local listener address, except on a crawler.
     ///
     /// Limited to the number of peer addresses Zebra should give out per `GetAddr` request.
     pub fn fresh_get_addr_response(&self) -> Vec<MetaAddr> {
@@ -314,7 +323,7 @@ impl AddressBook {
     }
 
     /// Get the active addresses in `self` in random order with sanitized timestamps,
-    /// including our local listener address if it serves blocks.
+    /// including our local listener address, except on a crawler.
     pub(crate) fn sanitized(&self, now: chrono::DateTime<Utc>) -> Vec<MetaAddr> {
         use rand::seq::SliceRandom;
         let _guard = self.span.enter();
@@ -323,8 +332,10 @@ impl AddressBook {
 
         // Advertise our local listener even when it is suppressed as a dial target.
         // The address book and change constructors make sure the SocketAddr is canonical.
-        let local_listener = self.local_listener_meta_addr(now);
-        peers.insert(local_listener.addr, local_listener);
+        if self.gossips_listener {
+            let local_listener = self.local_listener_meta_addr(now);
+            peers.insert(local_listener.addr, local_listener);
+        }
 
         // Then sanitize and shuffle
         let mut peers: Vec<MetaAddr> = peers
@@ -363,7 +374,11 @@ impl AddressBook {
                     && peer.last_response().is_some_and(|time| {
                         time.saturating_elapsed(now) <= constants::MAX_PEER_ACTIVE_FOR_GOSSIP
                     })
-                    && peer.last_known_info_is_valid_for_outbound(&self.network)
+                    // Startup peers must be able to serve a sync.
+                    && peer
+                        .services()
+                        .is_none_or(|services| services.contains(PeerServices::NODE_NETWORK))
+                    && peer.address_is_valid_for_outbound(&self.network)
             })
             .collect();
 
@@ -599,17 +614,6 @@ impl AddressBook {
                 return None;
             }
 
-            // Ignore invalid outbound services and other info,
-            // but only if the peer has never been attempted.
-            //
-            // Otherwise, if we got the info directly from the peer,
-            // store it in the address book, so we know not to reconnect.
-            if !updated.last_known_info_is_valid_for_outbound(&self.network)
-                && updated.last_connection_state.is_never_attempted()
-            {
-                return None;
-            }
-
             // Add the address to `most_recent_by_ip` if it sent the most recent
             // response Zebra has received from this IP.
             if self.should_update_most_recent_by_ip(updated) {
@@ -796,7 +800,21 @@ impl AddressBook {
             })
             .min_by_key(|(key, _)| *key)
             .map(|(_, peer)| peer)
-            .or_else(|| self.by_addr.values().find(|peer| eligible(peer)))
+            .or_else(|| {
+                // Prefer candidates that might serve historic blocks, so non-serving peers only
+                // fill outbound slots that serving peers leave. Handshakes check actual services.
+                let might_serve = |peer: &&MetaAddr| {
+                    peer.services()
+                        .is_none_or(|services| services.serves_full_history())
+                };
+                let mut candidates = self.by_addr.values().filter(|peer| eligible(peer));
+                let first = candidates.next()?;
+                if might_serve(&first) {
+                    Some(first)
+                } else {
+                    Some(candidates.find(might_serve).unwrap_or(first))
+                }
+            })
             .map(|peer| peer.addr)
     }
 
@@ -1065,6 +1083,7 @@ impl Clone for AddressBook {
             self_addrs: self.self_addrs.clone(),
             local_listener: self.local_listener,
             local_services: self.local_services,
+            gossips_listener: self.gossips_listener,
             network: self.network.clone(),
             addr_limit: self.addr_limit,
             span: self.span.clone(),

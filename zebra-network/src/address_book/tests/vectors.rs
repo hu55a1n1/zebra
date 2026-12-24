@@ -79,6 +79,38 @@ fn gossiped_change(
         .expect("gossiped MetaAddr should produce a NewGossiped change")
 }
 
+#[test]
+fn pruned_listener_survives_gossip_and_is_a_connection_candidate() {
+    let now = Utc::now();
+    let sender = AddressBook::new(
+        "127.0.0.1:8233".parse().unwrap(),
+        &Mainnet,
+        DEFAULT_MAX_CONNS_PER_IP,
+        Span::none(),
+    )
+    .with_local_services(PeerServices::empty());
+    let listener = sender.sanitized(now).pop().unwrap();
+    let listener_addr = listener.addr;
+    let mut receiver = AddressBook::new(
+        "0.0.0.0:0".parse().unwrap(),
+        &Mainnet,
+        DEFAULT_MAX_CONNS_PER_IP,
+        Span::none(),
+    );
+    assert!(receiver
+        .update(listener.new_gossiped_change().unwrap())
+        .is_some());
+    let candidate = receiver
+        .reconnection_peers(Instant::now(), now)
+        .next()
+        .unwrap();
+    assert_eq!(candidate.addr, listener_addr);
+    assert_eq!(candidate.services, Some(PeerServices::empty()));
+    let relayed = receiver.sanitized(now).pop().unwrap();
+    assert_eq!(relayed.addr, listener_addr);
+    assert_eq!(relayed.services, Some(PeerServices::empty()));
+}
+
 fn assert_address_book_invariants(address_book: &AddressBook) {
     assert!(
         address_book.by_addr.values().is_sorted(),

@@ -232,7 +232,8 @@ pub struct Config {
 
     /// The initial target size for the peer set.
     ///
-    /// Also used to limit inbound and outbound connections.
+    /// Also used to limit inbound and outbound connections, and the outbound connections to
+    /// peers that don't serve historic blocks.
     ///
     /// If you have a slow network connection, and Zebra is having trouble
     /// syncing, try reducing the peer set size. You can also reduce the peer

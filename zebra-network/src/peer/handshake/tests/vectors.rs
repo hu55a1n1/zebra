@@ -2,7 +2,10 @@
 
 use tower::{service_fn, ServiceExt};
 
-use crate::{address_book_updater, peer_set::ActiveConnectionCounter};
+use crate::{
+    address_book_updater,
+    peer_set::{ActiveConnectionCounter, ConnectionTracker},
+};
 
 use super::super::*;
 
@@ -84,6 +87,22 @@ async fn negotiate_with_remote_services(
     remote_services: PeerServices,
     chain_tip: impl ChainTip + Clone + Send + 'static,
 ) -> Result<Arc<ConnectionInfo>, HandshakeError> {
+    negotiate_with_tracker(
+        connected_addr,
+        remote_services,
+        chain_tip,
+        &mut ActiveConnectionCounter::new_counter().track_connection(),
+    )
+    .await
+}
+
+/// Like [`negotiate_with_remote_services`], on a connection that uses `connection_tracker`.
+async fn negotiate_with_tracker(
+    connected_addr: ConnectedAddr,
+    remote_services: PeerServices,
+    chain_tip: impl ChainTip + Clone + Send + 'static,
+    connection_tracker: &mut ConnectionTracker,
+) -> Result<Arc<ConnectionInfo>, HandshakeError> {
     let network = Network::Mainnet;
     let config = Config {
         network: network.clone(),
@@ -103,6 +122,7 @@ async fn negotiate_with_remote_services(
         negotiate_version(
             &mut local_conn,
             &connected_addr,
+            connection_tracker,
             config,
             Arc::new(futures::lock::Mutex::new(IndexSet::new())),
             "/test-local/".to_string(),
@@ -253,20 +273,64 @@ async fn isolated_accepts_non_serving_peer() {
     result.expect("isolated handshake with a non-serving peer succeeds");
 }
 
-/// At or near the network tip, outbound handshakes must accept peers that don't advertise
-/// `NODE_NETWORK`, so Zebra can peer with pruned nodes that serve recent blocks.
+/// At or near the network tip, non-serving outbound peers can only fill
+/// `peerset_initial_target_size` outbound slots, so the other slots stay reserved for serving
+/// peers.
 #[tokio::test]
-async fn outbound_direct_accepts_non_serving_peer_at_tip() {
+async fn outbound_non_serving_peers_are_limited_at_tip() {
     let _init_guard = zebra_test::init();
 
     let (chain_tip, _sender) = chain_tip_at_network_tip();
     let connected_addr = ConnectedAddr::new_outbound_direct("127.0.0.1:8233".parse().unwrap());
-    let result =
-        negotiate_with_remote_services(connected_addr, PeerServices::empty(), chain_tip).await;
+    let non_serving_limit = Config::default().peerset_initial_target_size;
+    let mut outbound_connections = ActiveConnectionCounter::new_counter();
 
-    let connection_info =
-        result.expect("outbound handshake with a non-serving peer at the network tip succeeds");
-    assert_eq!(connection_info.remote.services, PeerServices::empty());
+    let mut non_serving_connections = Vec::new();
+    for _ in 0..non_serving_limit {
+        let mut connection_tracker = outbound_connections.track_connection();
+        let connection_info = negotiate_with_tracker(
+            connected_addr,
+            PeerServices::empty(),
+            chain_tip.clone(),
+            &mut connection_tracker,
+        )
+        .await
+        .expect("non-serving peers can fill the non-serving outbound slots");
+        assert_eq!(connection_info.remote.services, PeerServices::empty());
+        non_serving_connections.push(connection_tracker);
+    }
+
+    let result = negotiate_with_tracker(
+        connected_addr,
+        PeerServices::empty(),
+        chain_tip.clone(),
+        &mut outbound_connections.track_connection(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(HandshakeError::MissingRequiredServices { .. })),
+        "expected MissingRequiredServices once the non-serving slots are full, got: {result:?}",
+    );
+
+    negotiate_with_tracker(
+        connected_addr,
+        PeerServices::NODE_NETWORK,
+        chain_tip.clone(),
+        &mut outbound_connections.track_connection(),
+    )
+    .await
+    .expect("serving peers can use the reserved outbound slots");
+
+    // Closing a non-serving connection frees its slot.
+    non_serving_connections.pop();
+    negotiate_with_tracker(
+        connected_addr,
+        PeerServices::empty(),
+        chain_tip,
+        &mut outbound_connections.track_connection(),
+    )
+    .await
+    .expect("a closed non-serving connection frees its outbound slot");
 }
 
 /// Outbound handshakes must accept peers that advertise `NODE_NETWORK`.
