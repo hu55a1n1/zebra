@@ -1,0 +1,10 @@
+project: zebra-network
+kind: Added
+body: >-
+  Added `PeerServices::NODE_NETWORK_LIMITED` (bit 10), `constants::NODE_NETWORK_LIMITED_BLOCKS`
+  (2,304), the runtime-only `Config::limited_service_from` tip height from which new handshakes
+  advertise the limited bit, and `Request::BlockDownloadAtHeight`. The peer set sends limited
+  peers `FindHeaders` requests and, while the estimated network tip is within 1,152 blocks,
+  `FindBlocks` requests that extend the local tip and `BlockDownloadAtHeight` requests for
+  blocks they announced within 2,304 blocks of the local tip.
+time: 2026-12-24T18:00:00.000000000Z

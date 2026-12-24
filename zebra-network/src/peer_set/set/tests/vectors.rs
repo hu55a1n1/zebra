@@ -2578,6 +2578,133 @@ fn peer_set_with_services(
     (peer_set, peer_set_guard, addrs, handles, best_tip)
 }
 
+/// Limited peers only receive discovery extending our tip while our estimated lag is small.
+#[test]
+fn limited_peer_find_blocks_requires_recent_tip_locator() {
+    let (runtime, _init_guard) = zebra_test::init_async();
+    let _guard = runtime.enter();
+    let tip_hash = block::Hash([42; 32]);
+
+    runtime.block_on(async {
+        for (estimated_lag, locator_is_tip, expected_route) in [
+            (0, true, true),
+            (1_152, true, true),
+            (0, false, false),
+            (1_153, true, false),
+            (-1_152, true, true),
+            (-1_153, true, false),
+        ] {
+            let (mut peer_set, _guard, _, mut handles, best_tip) =
+                peer_set_with_services(&[PeerServices::NODE_NETWORK_LIMITED]);
+            best_tip.send_best_tip_height(block::Height(2_500_000));
+            best_tip.send_best_tip_hash(tip_hash);
+            best_tip.send_estimated_distance_to_network_chain_tip(estimated_lag);
+            let request = Request::FindBlocks {
+                known_blocks: vec![if locator_is_tip {
+                    tip_hash
+                } else {
+                    block::Hash([43; 32])
+                }],
+                stop: None,
+            };
+            if expected_route {
+                respond_to_request(
+                    &mut peer_set,
+                    &mut handles[0],
+                    request,
+                    Ok(Response::BlockHashes(vec![])),
+                )
+                .await
+                .expect("limited peer can discover a tip extension");
+            } else {
+                let response = peer_set.ready().await.unwrap().call(request);
+                assert_eq!(
+                    received_request(&mut handles[0]),
+                    None,
+                    "limited peer must not receive a historic or far-behind getblocks: \
+                     {estimated_lag} {locator_is_tip}"
+                );
+                drop(response);
+            }
+        }
+    });
+}
+
+/// A block hash alone does not establish that it falls within the limited-service window.
+#[test]
+fn limited_peer_does_not_get_unknown_height_block_download() {
+    let (runtime, _init_guard) = zebra_test::init_async();
+    let _guard = runtime.enter();
+    runtime.block_on(async {
+        let (mut peer_set, _guard, addrs, mut handles, best_tip) =
+            peer_set_with_services(&[PeerServices::NODE_NETWORK_LIMITED]);
+        best_tip.send_best_tip_height(block::Height(2_500_000));
+        best_tip.send_estimated_distance_to_network_chain_tip(0);
+        // A carried advertiser does not replace the height.
+        for advertiser in [None, Some(addrs[0])] {
+            let response = peer_set
+                .ready()
+                .await
+                .unwrap()
+                .call(Request::BlockDownload {
+                    hash: block::Hash([7; 32]),
+                    advertiser,
+                });
+            assert_eq!(
+                received_request(&mut handles[0]),
+                None,
+                "unknown-height block request must not reach a limited peer"
+            );
+            assert!(response.await.is_err(), "no eligible peer can answer");
+        }
+    });
+}
+
+/// A limited peer receives only the block it announced, inside both tip windows.
+#[test]
+fn limited_peer_block_download_requires_known_recent_height_and_advertiser() {
+    let (runtime, _init_guard) = zebra_test::init_async();
+    let _guard = runtime.enter();
+    runtime.block_on(async {
+        for (height, lag, is_advertiser, expected_route) in [
+            (block::Height(2_497_696), 1_152, true, true),
+            (block::Height(2_500_001), 0, true, true),
+            (block::Height(2_497_695), 0, true, false),
+            (block::Height(2_499_999), 1_153, true, false),
+            (block::Height(2_500_001), 0, false, false),
+        ] {
+            let (mut peer_set, _guard, addrs, mut handles, best_tip) =
+                peer_set_with_services(&[PeerServices::NODE_NETWORK_LIMITED]);
+            best_tip.send_best_tip_height(block::Height(2_500_000));
+            best_tip.send_estimated_distance_to_network_chain_tip(lag);
+            let request = Request::BlockDownloadAtHeight {
+                hash: block::Hash([17; 32]),
+                height,
+                advertiser: is_advertiser.then_some(addrs[0]),
+            };
+            if expected_route {
+                respond_to_request(
+                    &mut peer_set,
+                    &mut handles[0],
+                    request,
+                    Ok(Response::Blocks(vec![])),
+                )
+                .await
+                .unwrap();
+            } else {
+                let response = peer_set.ready().await.unwrap().call(request);
+                assert_eq!(
+                    received_request(&mut handles[0]),
+                    None,
+                    "a limited peer must not receive an ineligible block request: \
+                     {height:?} {lag} {is_advertiser}"
+                );
+                assert!(response.await.is_err());
+            }
+        }
+    });
+}
+
 /// Sends an inventory change to the peer set.
 ///
 /// The test inventory channel only holds one change, so poll the peer set before sending the next

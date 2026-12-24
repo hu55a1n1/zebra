@@ -1294,7 +1294,9 @@ where
             }
 
             // A compact announcement from this peer can answer the download without a full body.
-            (AwaitingRequest, BlockDownload { hash, .. }) if self.compact.is_cached(hash) => {
+            (AwaitingRequest, BlockDownload { hash, .. } | BlockDownloadAtHeight { hash, .. })
+                if self.compact.is_cached(hash) =>
+            {
                 match authorized() {
                     Ok(()) => self.download_block(hash).await,
                     Err(error) => Err(error),
@@ -1310,7 +1312,7 @@ where
                     Err(error) => Err(error),
                 }
             }
-            (AwaitingRequest, BlockDownload { hash, .. }) => self
+            (AwaitingRequest, BlockDownload { hash, .. } | BlockDownloadAtHeight { hash, .. }) => self
                 .peer_tx
                 .send_authorized(Message::GetData(vec![hash.into()]), authorized)
                 .await
@@ -1774,16 +1776,21 @@ where
                     self.handle_inbound_overload(req, now, PeerError::InboundTimeout)
                         .await;
                 } else {
-                    // We could send a reject to the remote peer, but that might cause
-                    // them to disconnect, and we might be using them to sync blocks.
-                    // For similar reasons, we don't want to fail_with() here - we
-                    // only close the connection if the peer is doing something wrong.
-                    info!(
-                        %e,
-                        connection_state = ?self.state,
-                        client_receiver = ?self.client_rx,
-                        "error processing peer request",
-                    );
+                    // A rejected compact announcement is a normal bounded admission outcome.
+                    if matches!(&req, Request::AdvertiseCompactBlock(..)) {
+                        debug!(%e, "error processing compact advertisement");
+                    } else {
+                        // We could send a reject to the remote peer, but that might cause
+                        // them to disconnect, and we might be using them to sync blocks.
+                        // For similar reasons, we don't want to fail_with() here - we
+                        // only close the connection if the peer is doing something wrong.
+                        info!(
+                            %e,
+                            connection_state = ?self.state,
+                            client_receiver = ?self.client_rx,
+                            "error processing peer request",
+                        );
+                    }
                     self.update_state_metrics(Some(format_args!(
                         "In::Req::{}/Rsp::Error",
                         req.command()

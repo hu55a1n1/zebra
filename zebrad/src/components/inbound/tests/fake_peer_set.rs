@@ -2474,7 +2474,11 @@ async fn compact_requests_fail_during_setup() -> Result<(), BoxError> {
         zebra_network::Request::CheckCompactHeader(compact.clone()),
         zebra_network::Request::CompactBlockTransactions(compact),
         zebra_network::Request::CheckCompactBlock(block.clone()),
-        zebra_network::Request::AdvertiseCompactBlock(block.hash(), None),
+        zebra_network::Request::AdvertiseCompactBlock(
+            block.hash(),
+            None,
+            block.header.previous_block_hash,
+        ),
     ] {
         let name = request.to_string();
         assert!(

@@ -74,13 +74,17 @@ pub enum Request {
     /// compact block relay.
     BlocksByHash(HashSet<block::Hash>),
 
-    /// Admits a screened compact advertisement to the ordinary bounded gossip downloader.
+    /// Admits a compact advertisement to the ordinary bounded gossip downloader.
+    ///
+    /// The third field is the compact header's parent hash. A throttled compact announcement has
+    /// not passed the best-tip screening check, so the downloader resolves the parent height from
+    /// validated local state, never from the announcement.
     ///
     /// Only the inbound connection creates this request, on connections that negotiated compact
     /// relay. Returns [`super::Response::Nil`] only when a new download was queued. Duplicate
     /// hashes, exhausted global capacity, and the per-IP cap return errors; no compact body may be
     /// retained.
-    AdvertiseCompactBlock(block::Hash, Option<PeerSocketAddr>),
+    AdvertiseCompactBlock(block::Hash, Option<PeerSocketAddr>, block::Hash),
 
     /// Screens a compact header before retaining its body, without querying the mempool.
     ///
@@ -127,6 +131,22 @@ pub enum Request {
     BlockDownload {
         /// The hash of the block to download.
         hash: block::Hash,
+        /// A connected peer known to have advertised this block, if any.
+        advertiser: Option<PeerSocketAddr>,
+    },
+
+    /// Download a block announced by the carried peer, at the height that follows its validated
+    /// local parent header. A limited-service peer can receive this request only when it is that
+    /// announcing peer, and the height is inside the limited-service window near our tip.
+    /// Other peers are routed as for [`Request::BlockDownload`].
+    ///
+    /// Returns the same responses as [`Request::BlockDownload`].
+    #[cfg_attr(any(test, feature = "proptest-impl"), proptest(skip))]
+    BlockDownloadAtHeight {
+        /// The advertised block hash.
+        hash: block::Hash,
+        /// The height following its locally known parent.
+        height: block::Height,
         /// A connected peer known to have advertised this block, if any.
         advertiser: Option<PeerSocketAddr>,
     },
@@ -304,7 +324,9 @@ impl fmt::Display for Request {
             Request::BlocksByHash(hashes) => {
                 format!("BlocksByHash({})", hashes.len())
             }
-            Request::BlockDownload { .. } => "BlockDownload".to_string(),
+            Request::BlockDownload { .. } | Request::BlockDownloadAtHeight { .. } => {
+                "BlockDownload".to_string()
+            }
             Request::AdvertiseCompactBlock(..) => "AdvertiseCompactBlock".to_string(),
             Request::CheckCompactHeader(_) => "CheckCompactHeader".to_string(),
             Request::CompactBlockTransactions(_) => "CompactBlockTransactions".to_string(),
@@ -343,7 +365,9 @@ impl Request {
             Request::Ping(_) => "Ping",
 
             Request::BlocksByHash(_) => "BlocksByHash",
-            Request::BlockDownload { .. } => "BlockDownload",
+            Request::BlockDownload { .. } | Request::BlockDownloadAtHeight { .. } => {
+                "BlockDownload"
+            }
             Request::AdvertiseCompactBlock(..) => "AdvertiseCompactBlock",
             Request::CheckCompactHeader(_) => "CheckCompactHeader",
             Request::CompactBlockTransactions(_) => "CompactBlockTransactions",
@@ -366,14 +390,19 @@ impl Request {
     pub fn is_inventory_download(&self) -> bool {
         matches!(
             self,
-            Request::BlockDownload { .. } | Request::BlocksByHash(_) | Request::TransactionsById(_)
+            Request::BlockDownload { .. }
+                | Request::BlockDownloadAtHeight { .. }
+                | Request::BlocksByHash(_)
+                | Request::TransactionsById(_)
         )
     }
 
     /// Returns the block hash inventory downloads from the request, if any.
     pub fn block_hash_inventory(&self) -> HashSet<block::Hash> {
         match self {
-            Request::BlockDownload { hash, .. } => HashSet::from([*hash]),
+            Request::BlockDownload { hash, .. } | Request::BlockDownloadAtHeight { hash, .. } => {
+                HashSet::from([*hash])
+            }
             Request::BlocksByHash(block_hashes) => block_hashes.clone(),
             _ => HashSet::new(),
         }

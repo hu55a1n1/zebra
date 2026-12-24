@@ -185,10 +185,16 @@ bitflags! {
         /// does not provide network services.
         const NODE_NETWORK = 1;
 
+        /// Serves all blocks whose height is greater than the best tip height minus 2,304.
+        ///
+        /// Defined by the draft Limited Block Serving Service Flag ZIP.
+        const NODE_NETWORK_LIMITED = 1 << 10;
+
         /// NODE_PRUNED means the node may have deleted historic block bodies.
         ///
-        /// Zakura pruned nodes advertise it alongside `NODE_NETWORK` (experimental bit 25).
-        /// They don't answer `getblocks` for heights below what they keep.
+        /// Zakura peers can advertise it alongside `NODE_NETWORK` (experimental bit 25).
+        /// Zebra treats those peers as non-archive, and advertises `NODE_NETWORK_LIMITED`
+        /// when pruning is enabled.
         const NODE_PRUNED = 1 << 25;
 
         /// Support compact block relay.

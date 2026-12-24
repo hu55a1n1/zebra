@@ -94,6 +94,7 @@ use tracing::Instrument;
 
 use zebra_chain::{
     block::genesis::regtest_genesis_block,
+    chain_tip::ChainTip,
     parameters::{NetworkUpgrade, ShieldedPoolFreezes},
 };
 use zebra_consensus::router::BackgroundTaskHandles;
@@ -366,20 +367,64 @@ impl StartCmd {
     }
 
     /// Selects truthful local services and rejects sidecars that require unavailable history.
+    ///
+    /// A pruned node that holds the complete recent window advertises `NODE_NETWORK_LIMITED`,
+    /// and never `NODE_NETWORK`. Archive nodes advertise `NODE_NETWORK`.
     pub(super) fn network_services(
         config: &ZebradConfig,
         history: zebra_state::HistoryCapabilities,
+        tip: Option<zebra_chain::block::Height>,
     ) -> Result<zebra_network::types::PeerServices, Report> {
+        use zebra_network::{constants::NODE_NETWORK_LIMITED_BLOCKS, types::PeerServices};
+
         let mut services = config.network.local_services;
+        services.remove(PeerServices::NODE_NETWORK_LIMITED | PeerServices::NODE_PRUNED);
         if config.state.prune_blocks_older_than.is_some() || history.is_pruned() {
             if config.zcashd_compat.enabled {
                 return Err(eyre!(
                     "zcashd-compat requires an archive node; pruning is enabled or history is missing"
                 ));
             }
-            services.remove(zebra_network::types::PeerServices::NODE_NETWORK);
+            services.remove(PeerServices::NODE_NETWORK);
+            if Self::retains_limited_window(config)
+                && (history.lowest_retained_height == zebra_chain::block::Height::MIN
+                    || tip.is_some_and(|tip| {
+                        history.lowest_retained_height.0
+                            <= tip
+                                .0
+                                .saturating_sub(NODE_NETWORK_LIMITED_BLOCKS)
+                                .saturating_add(1)
+                    }))
+            {
+                services.insert(PeerServices::NODE_NETWORK_LIMITED);
+            }
         }
         Ok(services)
+    }
+
+    /// Returns true if the configured retention covers the limited-service window.
+    fn retains_limited_window(config: &ZebradConfig) -> bool {
+        config
+            .state
+            .prune_blocks_older_than
+            .is_some_and(|retention| {
+                retention >= zebra_network::constants::NODE_NETWORK_LIMITED_BLOCKS
+            })
+    }
+
+    /// The first tip that holds all 2,304 promised blocks above a missing prefix.
+    pub(super) fn limited_service_from(
+        config: &ZebradConfig,
+        history: zebra_state::HistoryCapabilities,
+    ) -> Option<zebra_chain::block::Height> {
+        if !history.is_pruned() || !Self::retains_limited_window(config) {
+            return None;
+        }
+        history
+            .lowest_retained_height
+            .0
+            .checked_add(zebra_network::constants::NODE_NETWORK_LIMITED_BLOCKS - 1)
+            .map(zebra_chain::block::Height)
     }
 
     /// Returns `false` so Zebra keeps running if zcashd-compat supervision exits unexpectedly.
@@ -434,7 +479,7 @@ impl StartCmd {
 
         // State initialization can prune immediately. Check the pruning config before starting
         // services; check persisted history separately once the state is open.
-        Self::network_services(&config, zebra_state::HistoryCapabilities::default())?;
+        Self::network_services(&config, zebra_state::HistoryCapabilities::default(), None)?;
 
         let zcashd_compat_block_gossip_peer_ips = if config.zcashd_compat.enabled {
             if config.zcashd_compat.block_gossip_peer_ips.is_empty() {
@@ -543,7 +588,9 @@ impl StartCmd {
             unreachable!("state returns history capabilities for its capabilities request");
         };
         let mut network_config = config.network.clone();
-        network_config.local_services = Self::network_services(&config, history)?;
+        network_config.local_services =
+            Self::network_services(&config, history, latest_chain_tip.best_tip_height())?;
+        network_config.limited_service_from = Self::limited_service_from(&config, history);
 
         info!("logging database metrics on startup");
         read_only_state_service.log_db_metrics();
@@ -583,6 +630,12 @@ impl StartCmd {
                     .with_compact_relay(
                         config.network.network.clone(),
                         read_only_state_service.clone(),
+                    )
+                    .with_limited_service(
+                        network_config
+                            .local_services
+                            .contains(zebra_network::types::PeerServices::NODE_NETWORK_LIMITED)
+                            || network_config.limited_service_from.is_some(),
                     ),
             );
 

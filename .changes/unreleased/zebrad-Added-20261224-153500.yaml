@@ -7,7 +7,10 @@ body: >-
   Mainnet and Testnet or 1,001 on Regtest. A larger retention value changes future deletion only.
   Catch-up pruning compacts deleted bodies after it clears the backlog.
   A node with pruning enabled stops advertising `NODE_NETWORK`, answers `notfound` for
-  unavailable bodies, and rejects zcashd sidecars. Pruning keeps a restart witness and waits
+  unavailable bodies, and rejects zcashd sidecars. It advertises `NODE_NETWORK_LIMITED`
+  (bit 10) when it holds the full 2,304-block window that ends at its tip, and then answers
+  `notfound` for blocks more than 2,304 below its tip. Regtest retention below 2,304
+  advertises neither bit. Pruning keeps a restart witness and waits
   when a bounded search finds none.
   Monitor pruning with `state.pruning.retained.height`, `state.pruning.deleted.height.count`,
   and `state.pruning.batch.duration_seconds`.

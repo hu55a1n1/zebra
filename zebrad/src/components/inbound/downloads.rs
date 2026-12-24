@@ -719,11 +719,32 @@ where
     /// When `advertiser` is `Some`, it is passed to the network as a known block source,
     /// and its IP is tracked in [`Self::in_flight_ips`] to enforce the one-download-per-IP cap.
     /// `None` bypasses per-IP accounting (for example when Zebra triggers the download internally).
-    #[instrument(skip(self, hash), fields(hash = %hash))]
     pub fn download_and_verify(
         &mut self,
         hash: block::Hash,
         advertiser: Option<PeerSocketAddr>,
+    ) -> DownloadAction {
+        self.queue_download(hash, advertiser, None)
+    }
+
+    /// Queue a block from a compact announcement for download and verification.
+    ///
+    /// The compact header supplies `parent_hash`, and local state supplies the parent's height.
+    pub fn download_and_verify_compact(
+        &mut self,
+        hash: block::Hash,
+        advertiser: Option<PeerSocketAddr>,
+        parent_hash: block::Hash,
+    ) -> DownloadAction {
+        self.queue_download(hash, advertiser, Some(parent_hash))
+    }
+
+    #[instrument(skip(self, hash), fields(hash = %hash))]
+    fn queue_download(
+        &mut self,
+        hash: block::Hash,
+        advertiser: Option<PeerSocketAddr>,
+        compact_parent: Option<block::Hash>,
     ) -> DownloadAction {
         if self.rejected_early_blocks.contains(&hash) {
             debug!(
@@ -799,10 +820,36 @@ where
             }
             .map_err(|e| (e, None))?;
 
+            // Only the validated local parent header establishes the height. An unknown parent
+            // leaves the download on archive peers.
+            let known_height = if let Some(parent) = compact_parent {
+                match timeout(
+                    PARENT_LOOKUP_TIMEOUT,
+                    state
+                        .clone()
+                        .oneshot(zs::Request::BlockHeader(parent.into())),
+                )
+                .await
+                {
+                    Ok(Ok(zs::Response::BlockHeader(Some(header)))) => header.height + 1,
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
             let download_start = Instant::now();
             let response = timeout(
                 zn::constants::REQUEST_TIMEOUT + BLOCK_DOWNLOAD_TIMEOUT,
-                network.oneshot(zn::Request::BlockDownload { hash, advertiser }),
+                network.oneshot(if let Some(height) = known_height {
+                    zn::Request::BlockDownloadAtHeight {
+                        hash,
+                        height,
+                        advertiser,
+                    }
+                } else {
+                    zn::Request::BlockDownload { hash, advertiser }
+                }),
             )
             .await
             .map_err(|e| (BoxError::from(e), None))?

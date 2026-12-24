@@ -73,7 +73,11 @@ async fn compact_recovery_and_collision_safe_fallback_preserve_source() {
                 .await
                 .respond(Response::Nil);
             inbound
-                .expect_request(Request::AdvertiseCompactBlock(block.hash(), Some(source)))
+                .expect_request(Request::AdvertiseCompactBlock(
+                    block.hash(),
+                    Some(source),
+                    block.header.previous_block_hash,
+                ))
                 .await
                 .respond(Response::Nil);
             let (tx, rx) = oneshot::channel();
@@ -218,7 +222,11 @@ async fn full_block_for_the_recovering_block_finishes_its_download() {
             .await
             .respond(Response::Nil);
         inbound
-            .expect_request(Request::AdvertiseCompactBlock(block.hash(), Some(source)))
+            .expect_request(Request::AdvertiseCompactBlock(
+                block.hash(),
+                Some(source),
+                block.header.previous_block_hash,
+            ))
             .await
             .respond(Response::Nil);
         let (tx, rx) = oneshot::channel();
@@ -344,7 +352,11 @@ async fn rebuilt_block_downloads_recheck_bans_and_the_minimum_version() {
                     .await
                     .respond(Response::Nil);
                 inbound
-                    .expect_request(Request::AdvertiseCompactBlock(block.hash(), Some(source)))
+                    .expect_request(Request::AdvertiseCompactBlock(
+                        block.hash(),
+                        Some(source),
+                        block.header.previous_block_hash,
+                    ))
                     .await
                     .respond(Response::Nil);
 
@@ -485,13 +497,21 @@ async fn unadmitted_compacts_do_not_retain_global_slots() {
                     if valid_header {
                         check.respond(Response::Nil);
                         inbound
-                            .expect_request(Request::AdvertiseCompactBlock(block.hash(), source))
+                            .expect_request(Request::AdvertiseCompactBlock(
+                                block.hash(),
+                                source,
+                                block.header.previous_block_hash,
+                            ))
                             .await
                             .respond_error("duplicate or over-capacity download".into());
                     } else {
                         check.respond_error("known header does not extend the best tip".into());
                         inbound
-                            .expect_request(Request::AdvertiseBlock(block.hash(), source))
+                            .expect_request(Request::AdvertiseCompactBlock(
+                                block.hash(),
+                                source,
+                                block.header.previous_block_hash,
+                            ))
                             .await
                             .respond(Response::Nil);
                     }
@@ -944,7 +964,11 @@ async fn shutdown_releases_compact_bodies_before_its_final_flush() {
                     .await
                     .respond(Response::Nil);
                 inbound
-                    .expect_request(Request::AdvertiseCompactBlock(block.hash(), source))
+                    .expect_request(Request::AdvertiseCompactBlock(
+                        block.hash(),
+                        source,
+                        block.header.previous_block_hash,
+                    ))
                     .await
                     .respond(Response::Nil);
             });
@@ -1045,7 +1069,11 @@ async fn blocks_from_the_peer_are_announced_to_it_as_inventory() {
                     screening.respond_error("header does not extend the best tip".into());
                     // The announcement is then handled like a block inventory.
                     inbound
-                        .expect_request(Request::AdvertiseBlock(block.hash(), Some(source)))
+                        .expect_request(Request::AdvertiseCompactBlock(
+                            block.hash(),
+                            Some(source),
+                            block.header.previous_block_hash,
+                        ))
                         .await
                         .respond(Response::Nil);
                     return;
@@ -1053,7 +1081,11 @@ async fn blocks_from_the_peer_are_announced_to_it_as_inventory() {
                 screening.respond(Response::Nil);
 
                 let admission = inbound
-                    .expect_request(Request::AdvertiseCompactBlock(block.hash(), Some(source)))
+                    .expect_request(Request::AdvertiseCompactBlock(
+                        block.hash(),
+                        Some(source),
+                        block.header.previous_block_hash,
+                    ))
                     .await;
                 if announcement == Announcement::Kept {
                     admission.respond(Response::Nil);
@@ -1121,7 +1153,11 @@ async fn compact_download_writes_stop_at_its_deadline() {
                 .await
                 .respond(Response::Nil);
             inbound
-                .expect_request(Request::AdvertiseCompactBlock(block.hash(), source))
+                .expect_request(Request::AdvertiseCompactBlock(
+                    block.hash(),
+                    source,
+                    block.header.previous_block_hash,
+                ))
                 .await
                 .respond(Response::Nil);
         });
@@ -1203,7 +1239,11 @@ async fn compact_announcement_completes_a_pending_tip_poll() {
             .await
             .respond(Response::Nil);
         inbound
-            .expect_request(Request::AdvertiseCompactBlock(block.hash(), Some(source)))
+            .expect_request(Request::AdvertiseCompactBlock(
+                block.hash(),
+                Some(source),
+                block.header.previous_block_hash,
+            ))
             .await
             .respond(Response::Nil);
         assert_eq!(
@@ -1272,7 +1312,11 @@ async fn compact_announcement_is_registered_after_screening_with_its_own_slot() 
         );
         screening.respond(Response::Nil);
         inbound
-            .expect_request(Request::AdvertiseCompactBlock(block.hash(), Some(source)))
+            .expect_request(Request::AdvertiseCompactBlock(
+                block.hash(),
+                Some(source),
+                block.header.previous_block_hash,
+            ))
             .await
             .respond(Response::Nil);
 
@@ -1338,7 +1382,11 @@ async fn compact_blocks_missing_most_transactions_are_downloaded_in_full() {
             .await
             .respond(Response::Nil);
         inbound
-            .expect_request(Request::AdvertiseCompactBlock(block.hash(), Some(source)))
+            .expect_request(Request::AdvertiseCompactBlock(
+                block.hash(),
+                Some(source),
+                block.header.previous_block_hash,
+            ))
             .await
             .respond(Response::Nil);
 
@@ -1411,7 +1459,11 @@ async fn compact_download_has_one_request_timeout() {
                 .await
                 .respond(Response::Nil);
             inbound
-                .expect_request(Request::AdvertiseCompactBlock(block.hash(), Some(source)))
+                .expect_request(Request::AdvertiseCompactBlock(
+                    block.hash(),
+                    Some(source),
+                    block.header.previous_block_hash,
+                ))
                 .await
                 .respond(Response::Nil);
 

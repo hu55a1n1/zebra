@@ -35,7 +35,8 @@ use zebra_chain::{
 };
 use zebra_consensus::{router::RouterError, VerifyBlockError};
 use zebra_network::{
-    constants::GETDATA_MAX_BLOCK_COUNT, AddressBook, InventoryResponse, MAX_TX_INV_IN_SENT_MESSAGE,
+    constants::{GETDATA_MAX_BLOCK_COUNT, NODE_NETWORK_LIMITED_BLOCKS},
+    AddressBook, InventoryResponse, MAX_TX_INV_IN_SENT_MESSAGE,
 };
 use zebra_node_services::mempool;
 
@@ -229,6 +230,9 @@ pub struct Inbound {
 
     /// Bounds mempool scans and detached blocking checks across all peer connections.
     compact_checks: Arc<Semaphore>,
+
+    /// Set for a limited-service node, to enforce its advertised block-serving window.
+    limited: bool,
 }
 
 impl Inbound {
@@ -246,6 +250,7 @@ impl Inbound {
             },
             compact_relay: None,
             compact_checks: Arc::new(Semaphore::new(3)),
+            limited: false,
         }
     }
 
@@ -257,6 +262,12 @@ impl Inbound {
     /// the service is polled.
     pub fn with_compact_relay(mut self, network: Network, state: zs::ReadStateService) -> Self {
         self.compact_relay = Some((network, state));
+        self
+    }
+
+    /// Restricts block replies to the limited-service window below the current tip.
+    pub fn with_limited_service(mut self, limited: bool) -> Self {
+        self.limited = limited;
         self
     }
 
@@ -516,6 +527,7 @@ impl Service<zn::Request> for Inbound {
                 }
 
                 let state = state.clone();
+                let limited = self.limited;
 
                 async move {
                     let mut blocks: Vec<InventoryResponse<(Arc<Block>, Option<PeerSocketAddr>), block::Hash>> = Vec::new();
@@ -528,6 +540,15 @@ impl Service<zn::Request> for Inbound {
                         // send blocks greater than 1 MB (but only one at a time)
                         if total_size >= GETDATA_SENT_BYTES_LIMIT {
                             break;
+                        }
+
+                        // A limited-service node serves the same window at every retention depth.
+                        if limited {
+                            let response = state.clone().ready().await?.call(zs::Request::Depth(hash)).await?;
+                            if !matches!(response, zs::Response::Depth(Some(depth)) if depth <= NODE_NETWORK_LIMITED_BLOCKS) {
+                                blocks.push(Missing(hash));
+                                continue;
+                            }
                         }
 
                         let response = match state.clone().ready().await?.call(zs::Request::Block(hash.into())).await {
@@ -683,9 +704,9 @@ impl Service<zn::Request> for Inbound {
                     .map_ok(|_resp| zn::Response::Nil)
                     .boxed()
             }
-            zn::Request::AdvertiseCompactBlock(hash, advertiser) => {
+            zn::Request::AdvertiseCompactBlock(hash, advertiser, parent_hash) => {
                 let admitted = matches!(
-                    block_downloads.download_and_verify(hash, advertiser),
+                    block_downloads.download_and_verify_compact(hash, advertiser, parent_hash),
                     downloads::DownloadAction::AddedToQueue
                 );
                 async move {
@@ -714,7 +735,8 @@ impl Service<zn::Request> for Inbound {
 
             zn::Request::AdvertiseBlockToAll(_) => unreachable!("should always be decoded as `AdvertiseBlock` request"),
 
-            zn::Request::BlockDownload { .. } => unreachable!("peers never send outbound block downloads"),
+            zn::Request::BlockDownload { .. } | zn::Request::BlockDownloadAtHeight { .. } =>
+                unreachable!("peers never send outbound block downloads"),
 
             zn::Request::PollPeerSet => unreachable!("peers never send peer set poll requests"),
         }
