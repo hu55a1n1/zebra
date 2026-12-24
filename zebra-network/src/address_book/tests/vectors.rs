@@ -44,6 +44,28 @@ fn address_book_empty() {
     assert_eq!(address_book.len(), 0);
 }
 
+/// The address book reports and advertises the services it was given.
+#[test]
+fn address_book_advertises_its_local_services() {
+    use crate::AddressBookPeers;
+
+    for services in [PeerServices::NODE_NETWORK, PeerServices::empty()] {
+        let address_book = AddressBook::new(
+            "127.0.0.1:8233".parse().unwrap(),
+            &Mainnet,
+            DEFAULT_MAX_CONNS_PER_IP,
+            Span::current(),
+        )
+        .with_local_services(services);
+
+        assert_eq!(address_book.local_services(), services);
+        assert_eq!(
+            address_book.local_listener_meta_addr(Utc::now()).services(),
+            Some(services)
+        );
+    }
+}
+
 /// Helper: build a `MetaAddrChange::NewGossiped` for a given address and
 /// last-seen time. Used to seed the address book before triggering a ban so
 /// the test exercises the by-IP cleanup loop on real entries.

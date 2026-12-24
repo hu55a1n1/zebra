@@ -166,13 +166,14 @@ where
     S::Future: Send + 'static,
     C: ChainTip + Clone + Send + Sync + 'static,
 {
+    let advertised_services = config.local_services;
     init_peer_set(
         config,
         inbound_service,
         latest_chain_tip,
         user_agent,
         block_gossip_peer_ips,
-        PeerServices::NODE_NETWORK,
+        advertised_services,
     )
     .await
 }

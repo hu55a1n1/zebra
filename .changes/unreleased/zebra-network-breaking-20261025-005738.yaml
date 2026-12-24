@@ -1,0 +1,8 @@
+project: zebra-network
+kind: breaking
+body: >-
+  Network configuration now has a runtime-only `Config::local_services` field. `init` and
+  `init_with_block_gossip_peer_ips` advertise it in version messages and for the local listener.
+  The `AddressBookPeers::local_services` method exposes the local advertised service mask,
+  defaulting to no services for implementations that do not track it.
+time: 2026-10-25T00:57:38.119496636+02:00

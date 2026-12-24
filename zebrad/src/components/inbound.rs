@@ -530,7 +530,15 @@ impl Service<zn::Request> for Inbound {
                             break;
                         }
 
-                        let response = state.clone().ready().await?.call(zs::Request::Block(hash.into())).await?;
+                        let response = match state.clone().ready().await?.call(zs::Request::Block(hash.into())).await {
+                            Ok(response) => response,
+                            // A pruned body is reported to the peer as `notfound`.
+                            Err(error) if matches!(
+                                error.downcast_ref::<zs::BlockReadError>(),
+                                Some(zs::BlockReadError::BlockBodyUnavailable { .. })
+                            ) => zs::Response::Block(None),
+                            Err(error) => return Err(error),
+                        };
 
                         // Add the block responses to the list, while updating the size limit.
                         //
