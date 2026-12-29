@@ -275,6 +275,8 @@ Restart checks still search at most 100,000 blocks for observed transaction bran
 history is not evidence of a valid branch. The deletion batch preserves the first matching witness,
 even if it is older than the requested retention window, and refuses deletion without one.
 The `state.prune_blocks_older_than` setting enables pruning, in the `state-pruned` database kind.
+The worker compacts deleted bodies after every 10,000 deleted heights in a backlog, and after
+catch-up. This work is outside the commit path.
 
 State copying inspects source availability and the target tip before opening a writable target.
 An unavailable source range requires an archive snapshot or resync; genesis remains copyable.

@@ -95,6 +95,8 @@ pub struct Config {
     /// enabling pruning; startup refuses to move them automatically. New pruning state starts
     /// isolated. Disabling pruning keeps that directory and succeeds only while all bodies remain.
     /// After deletion, restore an archive snapshot or fully resync in a separate cache directory.
+    /// Catch-up pruning compacts deleted bodies after every 10,000 deleted heights while behind
+    /// and after clearing the backlog; normal RocksDB compaction also runs.
     pub prune_blocks_older_than: Option<u32>,
 
     /// Whether to cache non-finalized blocks on disk to be restored when Zebra restarts.

@@ -85,10 +85,12 @@ spending-index conversion, and the initial format checks finish successfully. A 
 cancelled, or failed check keeps the worker stopped.
 
 The worker runs at startup and after each finalized-tip change. One batch deletes a maximum of
-100 block heights. After a backlog of more than one batch, the worker compacts the deleted range
-and logs the start and the end. After startup, it also compacts bodies that an earlier process
-deleted. All of this work is outside the block commit path. Shutdown cancels a pending compaction
-and waits for a deletion in progress. A deletion failure stops the node.
+100 block heights. While the worker is behind, it compacts the deleted range after every 10,000
+deleted heights. It also compacts after it clears a backlog of more than one batch. Each
+compaction logs its start and its end. After startup, the worker also compacts bodies that an
+earlier process deleted. All of this work is outside the block commit path. Shutdown cancels a
+pending compaction and waits for a deletion or compaction in progress. A deletion failure stops
+the node.
 
 The restart check needs retained evidence that the cached chain follows the configured network
 upgrades. A V5 or later transaction with the correct branch ID is that evidence. The check
