@@ -11,8 +11,9 @@ body: >-
   unavailable bodies, and rejects zcashd sidecars. It advertises `NODE_NETWORK_LIMITED`
   (bit 10) when it holds the full 2,304-block window that ends at its tip, and then answers
   `notfound` for blocks more than 2,304 below its tip. Regtest retention below 2,304
-  advertises neither bit. Pruning keeps a restart witness and waits
-  when a bounded search finds none.
+  advertises neither bit. Pruning keeps a restart witness: a matching
+  checkpoint before NU5, or a transaction branch ID after NU5. It waits when a bounded search
+  finds neither.
   Monitor pruning with `state.pruning.retained.height`, `state.pruning.deleted.height.count`,
   and `state.pruning.batch.duration_seconds`.
 time: 2026-12-24T15:35:00.000000000Z

@@ -93,9 +93,13 @@ pending compaction and waits for a deletion or compaction in progress. A deletio
 the node.
 
 The restart check needs retained evidence that the cached chain follows the configured network
-upgrades. A V5 or later transaction with the correct branch ID is that evidence. The check
-searches a maximum of 100,000 blocks. Pruning keeps the witness that this check needs, so the
-floor can stay lower than the requested window until a newer witness is available.
+upgrades. After NU5, a V5 or later transaction with the correct branch ID is that evidence. The
+check searches a maximum of 100,000 blocks. Pruning keeps the witness that this check needs, so
+the floor can stay lower than the requested window until a newer witness is available.
+
+Pruning can also start before NU5. A stored block that matches a checkpoint before NU5 proves all
+its ancestors, so the worker can delete the bodies below it. The worker keeps the body of that
+checkpoint block and all later bodies until a newer witness is available.
 
 Keep the same `indexer` build feature after pruning. A change of the spending-index layout needs
 full history, and Zebra rejects it on pruned state. A future migration that needs old bodies

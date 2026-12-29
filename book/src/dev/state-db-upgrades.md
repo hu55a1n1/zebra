@@ -272,8 +272,10 @@ spending-index conversion, and detailed format checks finish successfully. The e
 Read-only instances and skipped or cancelled checks never open the pruning gate.
 
 Restart checks still search at most 100,000 blocks for observed transaction branch IDs. Missing
-history is not evidence of a valid branch. The deletion batch preserves the first matching witness,
-even if it is older than the requested retention window, and refuses deletion without one.
+history is not evidence of a valid branch. Pruning also accepts a committed pre-NU5 checkpoint
+whose hash matches the configured list, and retains that block's body. The deletion batch preserves
+the newest witness of either kind, even if it is older than the requested retention window, and
+refuses deletion without one.
 The `state.prune_blocks_older_than` setting enables pruning, in the `state-pruned` database kind.
 The worker compacts deleted bodies after every 10,000 deleted heights in a backlog, and after
 catch-up. This work is outside the commit path.
