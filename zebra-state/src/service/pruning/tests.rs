@@ -609,6 +609,29 @@ fn deletion_needs_a_written_check_record() {
     assert_eq!(floor(&state.db), Height(12));
 }
 
+/// The worker keeps all bodies until a startup check has written its record.
+#[test]
+fn deletion_waits_for_the_startup_check_record() {
+    let _init_guard = zebra_test::init();
+    let cache = tempfile::tempdir().unwrap();
+    let mut state = open(&config(cache.path().to_path_buf()));
+    let freezes = sapling_frozen_from(4);
+    append(&mut state, 16);
+    state.db.mark_ready_for_pruning();
+
+    // A file can't replace a directory.
+    let path = state.db.path().join(CHECKED_FREEZES_FILE_NAME);
+    std::fs::create_dir(&path).unwrap();
+    startup_check(&state.db, &freezes);
+    assert_eq!(prune_short_chain(&state.db, &freezes).unwrap(), None);
+    assert_eq!(floor(&state.db), Height(0));
+
+    std::fs::remove_dir(&path).unwrap();
+    startup_check(&state.db, &freezes);
+    assert!(prune_short_chain(&state.db, &freezes).unwrap().is_some());
+    assert_eq!(floor(&state.db), Height(12));
+}
+
 /// The worker checks the finalized blocks only when it deletes a body at or above a freeze height.
 #[test]
 fn deletion_below_the_freeze_height_needs_no_check() {

@@ -221,7 +221,8 @@ impl ReadStateService {
     /// in a frozen pool from its backup.
     ///
     /// If the state was opened with a freeze height and with pruning, it deletes no block bodies
-    /// until this check passes. So the caller must run this check with the same freezes.
+    /// until this check passes and its record is written. So the caller must run this check with
+    /// the same freezes.
     ///
     /// # Errors
     ///
@@ -251,14 +252,15 @@ pub(super) fn check_finalized_blocks(
     freezes: &ShieldedPoolFreezes,
     checkpoints: &CheckpointList,
 ) -> Result<(), FrozenShieldedPoolBlockError> {
-    if let Err(error) = check_blocks(db, freezes, checkpoints)?.write(db) {
-        tracing::warn!(
+    match check_blocks(db, freezes, checkpoints)?.write(db) {
+        Ok(()) => db.mark_passed_freeze_check(),
+        Err(error) => tracing::warn!(
             path = ?db.path().join(CHECKED_FREEZES_FILE_NAME),
             %error,
-            "failed to write the shielded pool freeze check record"
-        );
+            "failed to write the shielded pool freeze check record: if a freeze height is set, \
+             Zebra deletes no block bodies until a later start writes it"
+        ),
     }
-    db.mark_passed_freeze_check();
 
     Ok(())
 }
@@ -276,6 +278,9 @@ pub(super) fn check_blocks_before_pruning(
     let starts = check_starts(db, freezes, checkpoints, db.tip());
     if starts.iter().any(|(_, _, start)| *start < target) {
         check_blocks(db, freezes, checkpoints)?.write(db)?;
+    } else if freezes.iter().any(|(_, freeze)| freeze.height < target) {
+        // The deletion relies on a stored checkpoint block or recorded tip, so make it durable.
+        db.sync_wal()?;
     }
 
     Ok(())

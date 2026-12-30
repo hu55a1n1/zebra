@@ -204,7 +204,9 @@ readers while you move an archive. Start the writer first, then the readers.
 
 A snapshot must keep the database kind, the format version, and the network directory. Restore a
 pruned snapshot under `state-pruned`, in an empty cache directory, with pruning enabled and the
-same spending-index layout. See the [snapshot guide](snapshots.md).
+same spending-index layout. If a [shielded pool freeze](shielded-pool-freeze.md) height is set,
+include the `shielded_pool_freeze_heights` file, which is next to the `version` file. See the
+[snapshot guide](snapshots.md).
 
 ### Return to archive operation
 
