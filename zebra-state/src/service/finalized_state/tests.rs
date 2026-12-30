@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_in_result)]
 
-mod history;
+pub(in crate::service) mod history;
 mod indexer;
 mod migration;
 mod pq_coins;

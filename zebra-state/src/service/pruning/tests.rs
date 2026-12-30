@@ -5,7 +5,10 @@ use std::{path::PathBuf, process::Command, sync::Arc, time::Duration};
 use zebra_chain::{
     amount::{Amount, NegativeAllowed},
     block::{self, Block, ChainHistoryBlockTxAuthCommitmentHash, ChainHistoryMmrRootHash, Height},
-    parameters::{testnet::ConfiguredActivationHeights, Network, NetworkUpgrade},
+    parameters::{
+        testnet::{ConfiguredActivationHeights, ConfiguredCheckpoints, RegtestParameters},
+        Network, NetworkUpgrade,
+    },
     shielded_pool::ShieldedPool,
     transaction::{arbitrary::v5_transactions, LockTime, Transaction},
     transparent::Input,
@@ -14,8 +17,10 @@ use zebra_chain::{
 use super::*;
 use crate::{
     arbitrary::Prepare,
+    constants::MAX_LEGACY_CHAIN_BLOCKS,
     service::{
-        finalized_state::FinalizedState,
+        block_iter, check,
+        finalized_state::{tests::history::populated_with_network, FinalizedState},
         non_finalized_state::NonFinalizedState,
         shielded_pool_freeze::{
             check_finalized_blocks, FrozenShieldedPoolBlockError, CHECKED_FREEZES_FILE_NAME,
@@ -431,6 +436,52 @@ fn catch_up_compaction_reclaims_bodies_but_skips_single_batches() {
 }
 
 #[test]
+fn compaction_reclaims_a_backlog_before_pruning_catches_up() {
+    let _init_guard = zebra_test::init();
+    let cache = tempfile::tempdir().unwrap();
+    let state = populated(&config(cache.path().to_path_buf()));
+    let transactions = state.db.cf_handle("tx_by_loc").unwrap();
+    state
+        .db
+        .set_options_cf(&transactions, &[("disable_auto_compactions", "true")])
+        .unwrap();
+    state.db.flush_cf(&transactions).unwrap();
+    let body_entries = || {
+        state
+            .db
+            .live_files()
+            .unwrap()
+            .into_iter()
+            .filter(|file| file.column_family_name == "tx_by_loc")
+            .map(|file| file.num_entries)
+            .sum::<u64>()
+    };
+    let original_entries = body_entries();
+    state.db.mark_ready_for_pruning();
+    let (cancel, cancelled) = bounded(1);
+    CANCEL_DURING_IDLE_BATCH.with(|hook| *hook.borrow_mut() = Some(cancel));
+    let (_wake, wake) = bounded(1);
+    run(
+        state.db.clone(),
+        RETENTION,
+        ShieldedPoolFreezes::default(),
+        &network().checkpoint_list(),
+        wake,
+        cancelled,
+        2 * MAX_PRUNING_BATCH_HEIGHTS,
+    )
+    .unwrap();
+    CANCEL_DURING_IDLE_BATCH.with(|hook| assert!(hook.borrow().is_none()));
+    state.db.flush_cf(&transactions).unwrap();
+    assert_eq!(floor(&state.db), retention_floor(Height(TIP), RETENTION));
+    assert!(
+        body_entries() < original_entries,
+        "backlog compaction must run before the worker catches up"
+    );
+    assert!(state.db.block(floor(&state.db).into()).unwrap().is_some());
+}
+
+#[test]
 fn restarted_worker_reclaims_previously_pruned_bodies_without_a_backlog() {
     let _init_guard = zebra_test::init();
     let cache = tempfile::tempdir().unwrap();
@@ -517,6 +568,7 @@ fn cancellation_during_a_batch_skips_pending_compaction() {
             &network().checkpoint_list(),
             wake,
             cancelled,
+            MAX_COMPACTION_HEIGHTS,
         )
         .unwrap();
 
@@ -707,4 +759,94 @@ async fn worker_waits_for_the_startup_freeze_check() {
     })
     .await
     .unwrap();
+}
+
+/// Pruning to a checkpoint before NU5 waits for the freeze check, reclaims its backlog, and keeps
+/// the bodies that the next start reads.
+#[test]
+fn pruning_before_nu5_with_a_freeze_height_supports_restart() {
+    const NU5: Height = Height(1_000);
+    const TIP: Height = Height(460);
+    const CHECKPOINT: Height = Height(300);
+    // Above the checkpoint, and below the first height that retention keeps.
+    const FREEZE: u32 = 350;
+
+    let _init_guard = zebra_test::init();
+    let cache = tempfile::tempdir().unwrap();
+    let config = config(cache.path().to_path_buf());
+    let regtest = |checkpoints| {
+        Network::new_regtest(RegtestParameters {
+            activation_heights: ConfiguredActivationHeights {
+                nu5: Some(NU5.0),
+                ..Default::default()
+            },
+            checkpoints,
+            ..Default::default()
+        })
+    };
+    let network = regtest(None);
+    let state = populated_with_network(&config, &network, None, TIP);
+    let checkpoint_hash = state.db.hash(CHECKPOINT).unwrap();
+    drop(state);
+
+    let network = regtest(Some(ConfiguredCheckpoints::HeightsAndHashes(vec![
+        (Height(0), network.genesis_hash()),
+        (CHECKPOINT, checkpoint_hash),
+    ])));
+    let checkpoints = network.checkpoint_list();
+    let freezes = sapling_frozen_from(FREEZE);
+    let open = || FinalizedState::new_with_debug(&config, &network, true, false).unwrap();
+    // The worker returns when it is idle, because its wake channel is closed.
+    let run_until_idle = |db: &ZebraDb| {
+        let (_cancel, cancelled) = bounded(1);
+        let (_, wake) = bounded(1);
+        run(
+            db.clone(),
+            SHORT_RETENTION,
+            freezes,
+            &checkpoints,
+            wake,
+            cancelled,
+            2 * MAX_PRUNING_BATCH_HEIGHTS,
+        )
+        .unwrap();
+    };
+
+    let state = open();
+    let transactions = state.db.cf_handle("tx_by_loc").unwrap();
+    state
+        .db
+        .set_options_cf(&transactions, &[("disable_auto_compactions", "true")])
+        .unwrap();
+    let body_entries = || {
+        state.db.flush_cf(&transactions).unwrap();
+        state
+            .db
+            .live_files()
+            .unwrap()
+            .into_iter()
+            .filter(|file| file.column_family_name == "tx_by_loc")
+            .map(|file| file.num_entries)
+            .sum::<u64>()
+    };
+    let original_entries = body_entries();
+    state.db.mark_ready_for_pruning();
+
+    run_until_idle(&state.db);
+    assert_eq!(floor(&state.db), Height::MIN);
+    assert_eq!(body_entries(), original_entries);
+
+    check_finalized_blocks(&state.db, &freezes, &checkpoints).unwrap();
+    run_until_idle(&state.db);
+    assert_eq!(floor(&state.db), CHECKPOINT);
+    assert!(body_entries() < original_entries);
+    drop(state);
+
+    let state = open();
+    check_finalized_blocks(&state.db, &freezes, &checkpoints).unwrap();
+    let ancestors = block_iter::known_chain_ancestor_iter::<Block>(None, &state.db, TIP.into());
+    assert_eq!(
+        check::legacy_chain(NU5, ancestors, &network, MAX_LEGACY_CHAIN_BLOCKS).unwrap(),
+        None
+    );
 }

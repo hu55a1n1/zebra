@@ -5,13 +5,15 @@ body: >-
   remain the default in `state/v30`. New pruning caches use `state-pruned/v30`.
   Retention counts finalized bodies, keeps genesis, and requires at least 10,000 bodies on
   Mainnet and Testnet or 1,001 on Regtest. A larger retention value changes future deletion only.
-  Catch-up pruning compacts deleted bodies after it clears the backlog.
+  The pruning worker compacts deleted bodies after every 10,000 deleted heights while it is
+  behind, and after it clears a backlog.
   A node with pruning enabled stops advertising `NODE_NETWORK`, answers `notfound` for
   unavailable bodies, and rejects zcashd sidecars. It advertises `NODE_NETWORK_LIMITED`
   (bit 10) when it holds the full 2,304-block window that ends at its tip, and then answers
   `notfound` for blocks more than 2,304 below its tip. Regtest retention below 2,304
-  advertises neither bit. Pruning keeps a restart witness and waits
-  when a bounded search finds none.
+  advertises neither bit. Pruning keeps a restart witness: a matching
+  checkpoint before NU5, or a transaction branch ID after NU5. It waits when a bounded search
+  finds neither.
   Monitor pruning with `state.pruning.retained.height`, `state.pruning.deleted.height.count`,
   and `state.pruning.batch.duration_seconds`.
 time: 2026-12-24T15:35:00.000000000Z

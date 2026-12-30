@@ -72,7 +72,7 @@ mod zebra_db;
 mod arbitrary;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[allow(unused_imports)]
 pub use column_family::{TypedColumnFamily, WriteTypedBatch};

@@ -4,5 +4,7 @@ body: >-
   Added the block-body pruning worker for `Config::prune_blocks_older_than`. Opening pruned
   state with a different spending-index mode returns `StateInitError::PrunedIndexModeMismatch`
   before writes are allowed. The state service now panics with the `StateInitError` message
-  when the finalized state fails to open.
+  when the finalized state fails to open. The worker compacts deleted bodies after every 10,000
+  deleted heights while it is behind, and after it clears a backlog. A matching pre-NU5
+  checkpoint allows earlier pruning, and the worker keeps the checkpoint body for restart checks.
 time: 2026-12-24T15:35:01.000000000Z

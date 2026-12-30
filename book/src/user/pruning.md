@@ -85,15 +85,21 @@ spending-index conversion, and the initial format checks finish successfully. A 
 cancelled, or failed check keeps the worker stopped.
 
 The worker runs at startup and after each finalized-tip change. One batch deletes a maximum of
-100 block heights. After a backlog of more than one batch, the worker compacts the deleted range
-and logs the start and the end. After startup, it also compacts bodies that an earlier process
-deleted. All of this work is outside the block commit path. Shutdown cancels a pending compaction
-and waits for a deletion in progress. A deletion failure stops the node.
+100 block heights. While the worker is behind, it compacts the deleted range after every 10,000
+deleted heights. It also compacts after it clears a backlog of more than one batch. Each
+compaction logs its start and its end. After startup, the worker also compacts bodies that an
+earlier process deleted. All of this work is outside the block commit path. Shutdown cancels a
+pending compaction and waits for a deletion or compaction in progress. A deletion failure stops
+the node.
 
 The restart check needs retained evidence that the cached chain follows the configured network
-upgrades. A V5 or later transaction with the correct branch ID is that evidence. The check
-searches a maximum of 100,000 blocks. Pruning keeps the witness that this check needs, so the
-floor can stay lower than the requested window until a newer witness is available.
+upgrades. After NU5, a V5 or later transaction with the correct branch ID is that evidence. The
+check searches a maximum of 100,000 blocks. Pruning keeps the witness that this check needs, so
+the floor can stay lower than the requested window until a newer witness is available.
+
+Pruning can also start before NU5. A stored block that matches a checkpoint before NU5 proves all
+its ancestors, so the worker can delete the bodies below it. The worker keeps the body of that
+checkpoint block and all later bodies until a newer witness is available.
 
 Keep the same `indexer` build feature after pruning. A change of the spending-index layout needs
 full history, and Zebra rejects it on pruned state. A future migration that needs old bodies
