@@ -1352,6 +1352,11 @@ impl DiskDb {
         self.db.write(batch.batch)
     }
 
+    /// Makes every write that is already in the database durable.
+    pub(crate) fn sync_wal(&self) -> Result<(), rocksdb::Error> {
+        self.db.flush_wal(true)
+    }
+
     /// Compacts transaction bodies below `below`, where the pruning worker deleted them.
     ///
     /// The range starts at the beginning of the column family, so it also covers bodies deleted

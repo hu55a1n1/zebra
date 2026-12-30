@@ -1,6 +1,6 @@
 //! Tests for the check of the finalized blocks against the shielded pool freezes.
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use zebra_chain::{
     amount::{Amount, NegativeAllowed},
@@ -310,7 +310,8 @@ fn checks_skip_the_blocks_that_a_previous_check_covered() {
                 ..Default::default()
             },
         }
-        .write(path.clone())
+        .write(&state.db)
+        .expect("the record is writable")
     };
 
     // Without a freeze, the record has the tip and no height.

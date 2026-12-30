@@ -2,14 +2,22 @@
 
 use std::{
     ops::Range,
+    sync::Arc,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use crossbeam_channel::{bounded, Receiver, Sender};
-use zebra_chain::{block::Height, diagnostic::task::WaitForPanics};
+use zebra_chain::{
+    block::Height,
+    diagnostic::task::WaitForPanics,
+    parameters::{checkpoint::list::CheckpointList, ShieldedPoolFreezes},
+};
 
-use super::finalized_state::{DiskWriteBatch, PruningWitness, ZebraDb, MAX_PRUNING_BATCH_HEIGHTS};
+use super::{
+    finalized_state::{DiskWriteBatch, PruningWitness, ZebraDb, MAX_PRUNING_BATCH_HEIGHTS},
+    shielded_pool_freeze::check_blocks_before_pruning,
+};
 use crate::BoxError;
 
 #[cfg(test)]
@@ -24,14 +32,20 @@ pub(super) struct PruningTask {
 
 impl PruningTask {
     /// Starts with the durable tip, without waiting for another block notification.
-    pub(super) fn spawn(db: ZebraDb, retention: u32, wake: Receiver<()>) -> Self {
+    pub(super) fn spawn(
+        db: ZebraDb,
+        retention: u32,
+        freezes: ShieldedPoolFreezes,
+        checkpoints: Arc<CheckpointList>,
+        wake: Receiver<()>,
+    ) -> Self {
         let (cancel, cancelled) = bounded(1);
         let span = tracing::Span::current();
         let task = thread::spawn(move || {
             span.in_scope(|| {
-                run(db, retention, wake, cancelled).unwrap_or_else(|error| {
-                    panic!("unexpected block-body pruning failure: {error}")
-                });
+                run(db, retention, freezes, &checkpoints, wake, cancelled).unwrap_or_else(
+                    |error| panic!("unexpected block-body pruning failure: {error}"),
+                );
             });
         });
         Self {
@@ -74,16 +88,25 @@ fn retention_floor(tip: Height, retention: u32) -> Height {
     Height(end.saturating_sub(retention).max(1))
 }
 
+/// Returns whether the startup work that needs block bodies has finished.
+fn is_ready(db: &ZebraDb, freezes: &ShieldedPoolFreezes) -> bool {
+    db.ready_for_pruning() && (freezes.is_empty() || db.passed_freeze_check())
+}
+
 /// Commits at most one bounded batch, returning the deleted height range.
+///
+/// Checks the finalized blocks against `freezes` before it deletes an unchecked body.
 fn prune_batch(
     db: &ZebraDb,
     retention: u32,
+    freezes: &ShieldedPoolFreezes,
+    checkpoints: &CheckpointList,
     witness: &mut PruningWitness,
 ) -> Result<Option<Range<Height>>, BoxError> {
     let history = db.history_capabilities()?;
     metrics::gauge!("state.pruning.retained.height")
         .set(f64::from(history.lowest_retained_height.0));
-    let ready = db.ready_for_pruning();
+    let ready = is_ready(db, freezes);
     if !ready {
         return Ok(None);
     }
@@ -101,6 +124,8 @@ fn prune_batch(
         });
         return Ok(None);
     }
+
+    check_blocks_before_pruning(db, freezes, checkpoints, target)?;
 
     let started = Instant::now();
     let mut batch = DiskWriteBatch::new();
@@ -137,6 +162,8 @@ fn compact_catch_up(db: &ZebraDb, deleted: Range<Height>, previously_pruned: boo
 fn run(
     db: ZebraDb,
     retention: u32,
+    freezes: ShieldedPoolFreezes,
+    checkpoints: &CheckpointList,
     wake: Receiver<()>,
     cancelled: Receiver<()>,
 ) -> Result<(), BoxError> {
@@ -148,8 +175,8 @@ fn run(
         if cancelled.try_recv().is_ok() {
             return Ok(());
         }
-        let ready = db.ready_for_pruning();
-        if let Some(batch) = prune_batch(&db, retention, &mut witness)? {
+        let ready = is_ready(&db, &freezes);
+        if let Some(batch) = prune_batch(&db, retention, &freezes, checkpoints, &mut witness)? {
             match &mut deleted {
                 Some(deleted) => deleted.end = batch.end,
                 None => deleted = Some(batch),

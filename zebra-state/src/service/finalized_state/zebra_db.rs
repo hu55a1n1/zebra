@@ -92,6 +92,9 @@ pub struct ZebraDb {
     /// All history-dependent startup work and initial format checks have completed.
     ready_for_pruning: Arc<AtomicBool>,
 
+    /// The startup check of the finalized blocks against the shielded pool freezes has passed.
+    passed_freeze_check: Arc<AtomicBool>,
+
     /// The inner low-level database wrapper for the RocksDB database.
     db: DiskDb,
 }
@@ -247,6 +250,7 @@ impl ZebraDb {
             debug_skip_format_upgrades,
             format_change_handle: None,
             ready_for_pruning: Arc::new(AtomicBool::new(false)),
+            passed_freeze_check: Arc::new(AtomicBool::new(false)),
             db: disk_db,
         };
 
@@ -317,6 +321,21 @@ impl ZebraDb {
     /// Allows pruning only after the format task has completed all history-dependent work.
     pub(crate) fn mark_ready_for_pruning(&self) {
         self.ready_for_pruning.store(true, Ordering::Release);
+    }
+
+    /// Returns whether the startup check against the shielded pool freezes has passed.
+    pub(crate) fn passed_freeze_check(&self) -> bool {
+        self.passed_freeze_check.load(Ordering::Acquire)
+    }
+
+    /// Allows pruning under a shielded pool freeze, after the startup check has passed.
+    pub(crate) fn mark_passed_freeze_check(&self) {
+        self.passed_freeze_check.store(true, Ordering::Release);
+    }
+
+    /// Makes every write that is already in the database durable.
+    pub(crate) fn sync_wal(&self) -> Result<(), rocksdb::Error> {
+        self.db.sync_wal()
     }
 
     /// Returns config for this database.

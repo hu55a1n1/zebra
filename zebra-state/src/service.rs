@@ -640,6 +640,8 @@ impl StateService {
             state.pruning_task = Some(pruning::PruningTask::spawn(
                 state.read_service.db.clone(),
                 retention,
+                shielded_pool_freezes,
+                network.checkpoint_list(),
                 wake,
             ));
         }
