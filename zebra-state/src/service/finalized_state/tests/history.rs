@@ -1221,7 +1221,7 @@ fn populated_with_witness(
     populated_with_network(config, &network, Some(witness_height), tip_height)
 }
 
-fn populated_with_network(
+pub(in crate::service) fn populated_with_network(
     config: &Config,
     network: &Network,
     witness_height: Option<Height>,
