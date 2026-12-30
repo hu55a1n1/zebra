@@ -122,8 +122,15 @@ async fn write_worker_survives_rejected_root_invalidation() {
     let before = state.clone();
     let (tip_sender, latest, mut change) = ChainTipSender::new(None, &Network::Mainnet);
     let (state_sender, mut state_receiver) = watch::channel(state.clone());
-    let (sender, _resets, _rejections, worker) =
-        BlockWriteSender::spawn(finalized, state, tip_sender, state_sender, false, None);
+    let (sender, _resets, _rejections, worker) = BlockWriteSender::spawn(
+        finalized,
+        state,
+        tip_sender,
+        state_sender,
+        false,
+        None,
+        None,
+    );
     let tx = sender.non_finalized.as_ref().unwrap();
 
     let (rsp_tx, rsp_rx) = oneshot::channel();
@@ -179,8 +186,15 @@ async fn write_worker_handles_requests_with_no_non_finalized_chain() {
     let (finalized, state, genesis) = new_state_with_mainnet_genesis();
     let (tip_sender, latest, mut change) = ChainTipSender::new(None, &Network::Mainnet);
     let (state_sender, mut state_receiver) = watch::channel(state.clone());
-    let (sender, _resets, _rejections, worker) =
-        BlockWriteSender::spawn(finalized, state, tip_sender, state_sender, false, None);
+    let (sender, _resets, _rejections, worker) = BlockWriteSender::spawn(
+        finalized,
+        state,
+        tip_sender,
+        state_sender,
+        false,
+        None,
+        None,
+    );
     let tx = sender.non_finalized.as_ref().unwrap();
 
     let (rsp_tx, rsp_rx) = oneshot::channel();
@@ -317,6 +331,7 @@ fn forks_evicted_by_finalizing_are_reported_and_published() {
         &mut tip_sender,
         &state_sender,
         None,
+        None,
     );
 
     assert!(finalized.db.finalized_tip_height() > Some(Height(0)));
@@ -395,6 +410,7 @@ fn finalizing_does_not_report_ancestors_of_retained_forks() {
         &mut tip_sender,
         &state_sender,
         None,
+        None,
     );
 
     assert!(state.any_chain_contains(&shared.hash()));
@@ -434,8 +450,15 @@ async fn write_worker_computes_work_for_a_mining_candidate() {
 
     let (tip_sender, latest, _change) = ChainTipSender::new(None, &Network::Mainnet);
     let (state_sender, _state_receiver) = watch::channel(state.clone());
-    let (sender, _resets, _rejections, worker) =
-        BlockWriteSender::spawn(finalized, state, tip_sender, state_sender, false, None);
+    let (sender, _resets, _rejections, worker) = BlockWriteSender::spawn(
+        finalized,
+        state,
+        tip_sender,
+        state_sender,
+        false,
+        None,
+        None,
+    );
     let tx = sender.non_finalized.as_ref().unwrap();
 
     let mining_candidate = |block: Arc<Block>| async {
@@ -502,8 +525,15 @@ async fn write_worker_rebinds_a_solved_proposal() {
     let (tip_sender, latest, _change) = ChainTipSender::new(None, &network);
     let (state_sender, state_receiver) = watch::channel(state.clone());
     let db = finalized.db.clone();
-    let (sender, _resets, _rejections, worker) =
-        BlockWriteSender::spawn(finalized, state, tip_sender, state_sender, false, None);
+    let (sender, _resets, _rejections, worker) = BlockWriteSender::spawn(
+        finalized,
+        state,
+        tip_sender,
+        state_sender,
+        false,
+        None,
+        None,
+    );
     let tx = sender.non_finalized.as_ref().unwrap();
 
     // Gives `block` a header that is contextually valid on the best tip, as a block template has.
@@ -609,8 +639,15 @@ async fn write_worker_drops_a_prepared_chain_that_the_best_chain_passed() {
     let (tip_sender, latest, _change) = ChainTipSender::new(None, &network);
     let (state_sender, state_receiver) = watch::channel(state.clone());
     let db = finalized.db.clone();
-    let (sender, _resets, _rejections, worker) =
-        BlockWriteSender::spawn(finalized, state, tip_sender, state_sender, false, None);
+    let (sender, _resets, _rejections, worker) = BlockWriteSender::spawn(
+        finalized,
+        state,
+        tip_sender,
+        state_sender,
+        false,
+        None,
+        None,
+    );
     let tx = sender.non_finalized.as_ref().unwrap();
 
     // Gives `block` a header that is contextually valid on the best tip, as a block template has.
@@ -695,8 +732,15 @@ async fn write_worker_publishes_state_before_invalidate_and_reconsider_reply() {
     let (state, finalized, root, child) = populated_state();
     let (tip_sender, latest, _change) = ChainTipSender::new(None, &Network::Mainnet);
     let (state_sender, state_receiver) = watch::channel(state.clone());
-    let (sender, _resets, _rejections, worker) =
-        BlockWriteSender::spawn(finalized, state, tip_sender, state_sender, false, None);
+    let (sender, _resets, _rejections, worker) = BlockWriteSender::spawn(
+        finalized,
+        state,
+        tip_sender,
+        state_sender,
+        false,
+        None,
+        None,
+    );
     let tx = sender.non_finalized.as_ref().unwrap();
 
     // Repeat invalidate and reconsider in a tight loop to catch replies sent before
@@ -828,6 +872,7 @@ fn precious_response_follows_tip_and_snapshot_publication() {
         chain_tip_sender,
         non_finalized_state_sender,
         backup_dir_path: None,
+        pruning_wake: None,
     };
     worker.run();
     assert_eq!(rsp_rx.try_recv().unwrap().unwrap(), second.hash());
@@ -855,8 +900,15 @@ async fn precious_call_that_keeps_the_best_tip_does_not_publish() {
 
     let (tip_sender, _latest, _change) = ChainTipSender::new(None, &Network::Mainnet);
     let (state_sender, snapshot) = watch::channel(state.clone());
-    let (sender, _resets, _rejections, worker) =
-        BlockWriteSender::spawn(finalized, state, tip_sender, state_sender, false, None);
+    let (sender, _resets, _rejections, worker) = BlockWriteSender::spawn(
+        finalized,
+        state,
+        tip_sender,
+        state_sender,
+        false,
+        None,
+        None,
+    );
     let tx = sender.non_finalized.as_ref().unwrap();
 
     // A call that would switch the best tip, from a caller that has timed out.

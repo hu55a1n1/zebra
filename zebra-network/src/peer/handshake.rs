@@ -71,6 +71,7 @@ where
     user_agent: String,
     our_services: PeerServices,
     relay: bool,
+    is_crawler: bool,
 
     inbound_service: S,
     address_book_updater: AddressBookChangeSender,
@@ -113,6 +114,7 @@ where
             user_agent: self.user_agent.clone(),
             our_services: self.our_services,
             relay: self.relay,
+            is_crawler: self.is_crawler,
             inbound_service: self.inbound_service.clone(),
             address_book_updater: self.address_book_updater.clone(),
             inv_collector: self.inv_collector.clone(),
@@ -411,6 +413,7 @@ where
     our_services: Option<PeerServices>,
     user_agent: Option<String>,
     relay: Option<bool>,
+    is_crawler: bool,
 
     inbound_service: Option<S>,
     address_book_updater: Option<AddressBookChangeSender>,
@@ -503,6 +506,7 @@ where
             our_services: self.our_services,
             user_agent: self.user_agent,
             relay: self.relay,
+            is_crawler: self.is_crawler,
             inv_collector: self.inv_collector,
             bans_receiver: self.bans_receiver,
         }
@@ -513,6 +517,14 @@ where
     /// If this is unset, the node will not request transactions.
     pub fn want_transactions(mut self, relay: bool) -> Self {
         self.relay = Some(relay);
+        self
+    }
+
+    /// Whether this node only discovers peers and declines every inventory request.  Optional.
+    ///
+    /// If this is unset, the node answers inventory requests with its inbound service.
+    pub fn crawler(mut self, is_crawler: bool) -> Self {
+        self.is_crawler = is_crawler;
         self
     }
 
@@ -546,6 +558,7 @@ where
             user_agent,
             our_services,
             relay,
+            is_crawler: self.is_crawler,
             inbound_service,
             address_book_updater,
             inv_collector,
@@ -574,6 +587,7 @@ where
             our_services: None,
             user_agent: None,
             relay: None,
+            is_crawler: false,
             inbound_service: None,
             address_book_updater: None,
             inv_collector: None,
@@ -589,12 +603,15 @@ where
 /// We split `Handshake` into its components before calling this function, to avoid infectious
 /// `Sync` bounds on the returned future.
 ///
+/// Outbound connections to non-serving peers claim a non-serving slot from `connection_tracker`.
+///
 /// Returns the [`VersionMessage`] sent by the remote peer, and the [`Version`] negotiated with the
 /// remote peer, inside a [`ConnectionInfo`] struct.
 #[allow(clippy::too_many_arguments)]
 pub async fn negotiate_version<PeerTransport>(
     peer_conn: &mut Framed<PeerTransport, Codec>,
     connected_addr: &ConnectedAddr,
+    connection_tracker: &mut ConnectionTracker,
     config: Config,
     nonces: Arc<futures::lock::Mutex<IndexSet<Nonce>>>,
     user_agent: String,
@@ -701,6 +718,16 @@ where
             (their_addr, our_services, advertise_addr)
         }
     };
+    if let Some(from) = config.limited_service_from {
+        our_services.set(
+            PeerServices::NODE_NETWORK_LIMITED,
+            !matches!(connected_addr, Isolated)
+                && minimum_peer_version
+                    .chain_tip()
+                    .best_tip_height()
+                    .is_some_and(|tip| tip >= from),
+        );
+    }
     our_services.set(
         PeerServices::NODE_COMPACT_BLOCKS,
         config.compact_block_relay && !matches!(connected_addr, Isolated),
@@ -820,12 +847,15 @@ where
     // sync (#11061). This mirrors Bitcoin Core, which requires block-serving peers during
     // initial block download.
     //
-    // At or near the network tip the requirement is dropped, because non-serving peers (like
-    // pruned nodes) can still serve recent blocks and transactions. Inbound and isolated
+    // At or near the network tip, non-serving peers (like pruned nodes) can still serve recent
+    // blocks and transactions, so they can fill up to `peerset_initial_target_size` outbound
+    // slots. The other outbound slots stay reserved for serving peers, so a node that falls
+    // behind still has peers that can send it the missing blocks. Inbound and isolated
     // connections are always exempt, so light clients can still connect to us.
-    if is_syncing
-        && matches!(connected_addr, OutboundDirect { .. } | OutboundProxy { .. })
+    if matches!(connected_addr, OutboundDirect { .. } | OutboundProxy { .. })
         && !remote.services.serves_full_history()
+        && (is_syncing
+            || !connection_tracker.try_mark_non_serving(config.peerset_initial_target_size))
     {
         debug!(
             remote_ip = ?their_addr,
@@ -987,6 +1017,7 @@ where
         let user_agent = self.user_agent.clone();
         let our_services = self.our_services;
         let relay = self.relay;
+        let is_crawler = self.is_crawler;
         let minimum_peer_version = self.minimum_peer_version.clone();
         let bans_receiver = self.bans_receiver.clone();
 
@@ -1011,6 +1042,7 @@ where
             let connection_info = match negotiate_version(
                 &mut peer_conn,
                 &connected_addr,
+                &mut connection_tracker,
                 config,
                 nonces,
                 user_agent,
@@ -1059,7 +1091,8 @@ where
 
                     // Rejected non-serving peers are reported by the crawler's `report_failed`
                     // without their services, so they get the standard failure backoff and can
-                    // be dialed again once the node is near the network tip (#11061).
+                    // be dialed again once the node is near the network tip and a non-serving
+                    // outbound slot is free (#11061).
                     return Err(err);
                 }
             };
@@ -1235,8 +1268,9 @@ where
                 connection_info.clone(),
                 alternate_addrs.collect(),
             );
-            // Isolated connections also omit service flags but keep their own inbound service.
-            server.is_crawler = our_services.is_empty() && !matches!(connected_addr, Isolated);
+            // Isolated connections keep their own inbound service. A full node with pruned
+            // history can also advertise no services, so the services cannot identify a crawler.
+            server.is_crawler = is_crawler && !matches!(connected_addr, Isolated);
             server.compact_recovery = compact_recovery;
             server.compact_inventory = compact_inventory;
 

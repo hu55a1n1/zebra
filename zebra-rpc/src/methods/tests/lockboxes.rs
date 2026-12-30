@@ -93,6 +93,12 @@ async fn read_chain_info(
             .respond(ReadResponse::BestChainNextDifficulty(Some(
                 ExpandedDifficulty::from(U256::from(target)).to_compact(),
             )));
+
+        state
+            .expect_request(ReadRequest::HistoryCapabilities)
+            .await
+            .unwrap()
+            .respond(ReadResponse::HistoryCapabilities(Default::default()));
     };
 
     let (response, ()) = tokio::join!(rpc.get_blockchain_info(), requests);

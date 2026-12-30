@@ -1,0 +1,13 @@
+project: zebra-network
+kind: breaking
+body: >-
+  Network configuration now has a runtime-only `Config::local_services` field. `init` and
+  `init_with_block_gossip_peer_ips` advertise it in version messages and for the local listener.
+  The `AddressBookPeers::local_services` method exposes the local advertised service mask,
+  defaulting to no services for implementations that do not track it.
+  Removed `MetaAddr::last_known_info_is_valid_for_outbound`. Address admission, gossip, and
+  connection candidates now keep listeners that lack `NODE_NETWORK`, while handshakes during sync
+  still require archive service. Near the network tip, these peers fill at most
+  `peerset_initial_target_size` outbound connections, and reconnection candidates that might
+  serve archive history are chosen first.
+time: 2026-10-25T00:57:38.119496636+02:00

@@ -230,8 +230,13 @@ async fn finalized_chain_tip_block(
         let Some((height, hash)) = db.tip() else {
             return Ok(None);
         };
-        Ok(db
-            .block(height.into())?
+        let block = match db.block(height.into()) {
+            // The primary can prune the body of a tip that this secondary still shows. The
+            // caller retries after the next catch-up, like for an incomplete block.
+            Err(zebra_state::BlockReadError::BlockBodyUnavailable { .. }) => return Ok(None),
+            block => block?,
+        };
+        Ok(block
             .map(|block| CheckpointVerifiedBlock::with_hash(block, hash))
             .map(ChainTipBlock::from))
     })

@@ -279,11 +279,12 @@ type AddressBookHandles = (
 impl AddressBookUpdater {
     #[cfg(test)]
     pub fn spawn(config: &Config, local_listener: SocketAddr) -> AddressBookHandles {
-        Self::spawn_with_services(config, local_listener, PeerServices::NODE_NETWORK)
+        Self::spawn_with_services(config, local_listener, PeerServices::NODE_NETWORK, true)
     }
 
     /// Spawn a new [`AddressBookUpdater`] task, updating a new [`AddressBook`]
-    /// configured with the bound listener's address and services.
+    /// configured with the bound listener's address and services. Address responses include
+    /// the listener when `gossips_listener` is set.
     ///
     /// Returns handles for:
     /// - the address book, which should only be used for hot reads,
@@ -299,6 +300,7 @@ impl AddressBookUpdater {
         config: &Config,
         local_listener: SocketAddr,
         local_services: PeerServices,
+        gossips_listener: bool,
     ) -> AddressBookHandles {
         let address_book = AddressBook::new(
             local_listener,
@@ -306,7 +308,8 @@ impl AddressBookUpdater {
             config.max_connections_per_ip,
             span!(Level::TRACE, "address book"),
         )
-        .with_local_services(local_services);
+        .with_local_services(local_services)
+        .with_listener_gossip(gossips_listener);
 
         // Use an update channel and buffer based on the maximum number of
         // inbound and outbound peers.

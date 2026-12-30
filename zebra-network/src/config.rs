@@ -32,6 +32,7 @@ use crate::{
         OUTBOUND_PEER_LIMIT_MULTIPLIER,
     },
     protocol::external::{canonical_peer_addr, canonical_socket_addr},
+    types::PeerServices,
     BoxError, PeerSocketAddr,
 };
 
@@ -161,6 +162,20 @@ pub struct Config {
     /// [draft Compact Block Relay ZIP]: https://github.com/zcash/zips/pull/1429
     pub compact_block_relay: bool,
 
+    /// Runtime service capabilities advertised to peers.
+    ///
+    /// Defaults to archive service. At startup, zebrad sets this from the node's storage mode.
+    /// This field is not serialized or read from configuration files.
+    #[serde(skip)]
+    pub local_services: PeerServices,
+
+    /// Startup tip height from which new handshakes can advertise limited service.
+    ///
+    /// Runtime-only: a restored pruned state may need to sync before it holds the complete
+    /// limited-service window. Existing connections retain the services they negotiated.
+    #[serde(skip)]
+    pub limited_service_from: Option<zebra_chain::block::Height>,
+
     /// A list of initial peers for the peerset when operating on
     /// mainnet.
     pub initial_mainnet_peers: IndexSet<String>,
@@ -224,7 +239,8 @@ pub struct Config {
 
     /// The initial target size for the peer set.
     ///
-    /// Also used to limit inbound and outbound connections.
+    /// Also used to limit inbound and outbound connections, and the outbound connections to
+    /// peers that don't serve historic blocks.
     ///
     /// If you have a slow network connection, and Zebra is having trouble
     /// syncing, try reducing the peer set size. You can also reduce the peer
@@ -613,6 +629,8 @@ impl Default for Config {
             external_addr: None,
             network: Network::Mainnet,
             compact_block_relay: false,
+            local_services: PeerServices::NODE_NETWORK,
+            limited_service_from: None,
             initial_mainnet_peers: mainnet_peers,
             initial_testnet_peers: testnet_peers,
             cache_dir: CacheDir::default(),
@@ -783,6 +801,8 @@ impl From<Config> for DConfig {
             external_addr,
             network,
             compact_block_relay,
+            local_services: _,
+            limited_service_from: _,
             initial_mainnet_peers,
             initial_testnet_peers,
             cache_dir,
@@ -921,6 +941,8 @@ impl<'de> Deserialize<'de> for Config {
             external_addr: external_socket_addr,
             network,
             compact_block_relay,
+            local_services: PeerServices::NODE_NETWORK,
+            limited_service_from: None,
             initial_mainnet_peers,
             initial_testnet_peers,
             cache_dir,

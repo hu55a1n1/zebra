@@ -324,8 +324,12 @@ where
                 // peer, or doesn't take it now.
                 self.register_compact_announcement(hash);
                 if matches!(
-                    self.compact_query(Request::AdvertiseCompactBlock(hash, advertiser))
-                        .await,
+                    self.compact_query(Request::AdvertiseCompactBlock(
+                        hash,
+                        advertiser,
+                        block.header.previous_block_hash
+                    ))
+                    .await,
                     Some(Response::Nil)
                 ) {
                     metrics::counter!("zebra.net.compact_block.admitted").increment(1);
@@ -337,8 +341,14 @@ where
         }
         // Reconstruction starts only after the downloader applies its global/per-IP admission.
         self.register_compact_announcement(hash);
-        self.drive_peer_request(Request::AdvertiseBlock(hash, advertiser))
-            .await;
+        // The parent hash lets the downloader resolve the height, so a limited-service peer can
+        // provide the block it announced.
+        self.drive_peer_request(Request::AdvertiseCompactBlock(
+            hash,
+            advertiser,
+            block.header.previous_block_hash,
+        ))
+        .await;
     }
 
     /// Tells the peer set that this peer has the block it announced, like a block inventory does,

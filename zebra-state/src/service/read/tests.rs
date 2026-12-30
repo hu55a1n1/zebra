@@ -4,4 +4,5 @@
 
 mod dropped_fork;
 mod spent_outputs;
+pub(super) mod unspent_output;
 mod vectors;

@@ -126,12 +126,12 @@ async fn z_get_treestate_reports_missing_block_when_tree_vanishes() {
         read_state
             .expect_request(ReadRequest::BlockHeader(hash.into()))
             .await
-            .respond(ReadResponse::BlockHeader {
+            .respond(ReadResponse::BlockHeader(Some(zebra_state::BlockHeader {
                 header: block.header.clone(),
                 hash,
                 height,
                 next_block_hash: None,
-            });
+            })));
         let sapling = read_state
             .expect_request(ReadRequest::AnyChainSaplingTree(hash))
             .await;
@@ -164,21 +164,21 @@ async fn z_get_treestate_preserves_operational_errors() {
     let _init_guard = zebra_test::init();
 
     let hash = zebra_chain::block::Hash([0x11; 32]);
-    for (state_err, expected_code, expected_message) in [
+    for (state_response, expected_code, expected_message) in [
         (
-            BoxError::from("block hash or height not found"),
+            Ok(ReadResponse::BlockHeader(None)),
             -8,
             "the requested block is not in the main chain",
         ),
         (
-            BoxError::from(zebra_state::BlockReadError::CorruptBlock {
+            Err(BoxError::from(zebra_state::BlockReadError::CorruptBlock {
                 height: zebra_chain::block::Height(42),
-            }),
+            })),
             -1,
-            "corrupt block metadata at height Height(42)",
+            "corrupt block data at height Height(42)",
         ),
         (
-            BoxError::from("unexpected read failure"),
+            Err(BoxError::from("unexpected read failure")),
             -1,
             "unexpected read failure",
         ),
@@ -211,7 +211,7 @@ async fn z_get_treestate_preserves_operational_errors() {
         read_state
             .expect_request(ReadRequest::BlockHeader(hash.into()))
             .await
-            .respond(Err(state_err));
+            .respond(state_response);
 
         let error = treestate
             .await

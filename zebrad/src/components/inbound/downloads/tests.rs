@@ -89,6 +89,57 @@ fn mock_downloads(
     (downloads, network, verifier, state)
 }
 
+/// A compact announcement gets a known height only from a locally known parent.
+#[tokio::test(start_paused = true)]
+async fn compact_download_height_comes_from_the_local_parent() {
+    let _init_guard = zebra_test::init();
+
+    let genesis = genesis();
+    let hash = block_1().hash();
+    let parent = genesis.hash();
+    let advertiser: PeerSocketAddr = ADVERTISER.parse().expect("hard-coded address is valid");
+
+    for parent_is_known in [false, true] {
+        let (mut downloads, mut network, _verifier, mut state) = mock_downloads(Height(0));
+
+        assert!(matches!(
+            downloads.download_and_verify_compact(hash, Some(advertiser), parent),
+            DownloadAction::AddedToQueue
+        ));
+        state
+            .expect_request(zs::Request::KnownBlock(hash))
+            .await
+            .respond(zs::Response::KnownBlock(None));
+        state
+            .expect_request(zs::Request::BlockHeader(parent.into()))
+            .await
+            .respond(zs::Response::BlockHeader(parent_is_known.then(|| {
+                zs::BlockHeader {
+                    header: genesis.header.clone(),
+                    hash: parent,
+                    height: Height(0),
+                    next_block_hash: None,
+                }
+            })));
+        network
+            .expect_request(if parent_is_known {
+                zn::Request::BlockDownloadAtHeight {
+                    hash,
+                    height: Height(1),
+                    advertiser: Some(advertiser),
+                }
+            } else {
+                zn::Request::BlockDownload {
+                    hash,
+                    advertiser: Some(advertiser),
+                }
+            })
+            .await
+            .respond_error("the test ends after checking the download request".into());
+        assert!(downloads.next().await.unwrap().is_err());
+    }
+}
+
 /// Load the mainnet block 1 vector, which these tests use as a low-height block body.
 fn block_1() -> Arc<Block> {
     zebra_test::vectors::BLOCK_MAINNET_1_BYTES
@@ -193,12 +244,12 @@ async fn contradicted_behind_tip_height_is_attributed_and_never_verified() {
             block.header.previous_block_hash.into(),
         ))
         .await
-        .respond(zs::Response::BlockHeader {
+        .respond(zs::Response::BlockHeader(Some(zs::BlockHeader {
             header: block_1.header.clone(),
             hash: block_1.hash(),
             height: Height(1),
             next_block_hash: Some(hash),
-        });
+        })));
 
     let (error, advertiser_addr) = downloads
         .next()
@@ -275,12 +326,12 @@ async fn genuinely_old_block_is_dropped_without_attribution() {
             block.header.previous_block_hash.into(),
         ))
         .await
-        .respond(zs::Response::BlockHeader {
+        .respond(zs::Response::BlockHeader(Some(zs::BlockHeader {
             header: genesis.header.clone(),
             hash: genesis.hash(),
             height: Height(0),
             next_block_hash: Some(hash),
-        });
+        })));
 
     let (error, advertiser_addr) = downloads
         .next()
@@ -345,7 +396,7 @@ async fn behind_tip_block_with_unknown_parent_is_not_attributed() {
             block.header.previous_block_hash.into(),
         ))
         .await
-        .respond(Err(zn::BoxError::from("block not found in any chain")));
+        .respond(zs::Response::BlockHeader(None));
 
     let (error, advertiser_addr) = downloads
         .next()
@@ -559,12 +610,12 @@ async fn contradicted_far_ahead_height_is_attributed_and_never_verified() {
             block.header.previous_block_hash.into(),
         ))
         .await
-        .respond(zs::Response::BlockHeader {
+        .respond(zs::Response::BlockHeader(Some(zs::BlockHeader {
             header: block_1.header.clone(),
             hash: block_1.hash(),
             height: Height(1),
             next_block_hash: Some(hash),
-        });
+        })));
 
     let (error, advertiser_addr) = downloads
         .next()
@@ -633,7 +684,7 @@ async fn genuinely_far_ahead_block_is_dropped_without_attribution() {
             block.header.previous_block_hash.into(),
         ))
         .await
-        .respond(Err(zn::BoxError::from("block hash or height not found")));
+        .respond(zs::Response::BlockHeader(None));
 
     let (error, advertiser_addr) = downloads
         .next()

@@ -64,6 +64,68 @@ use InventoryResponse::*;
 /// Increasing this value causes the tests to take longer to complete, so it can't be too large.
 const MAX_PEER_SET_REQUEST_DELAY: Duration = Duration::from_millis(500);
 
+/// A pruned body is reported as missing, and other read errors propagate.
+#[tokio::test(flavor = "multi_thread")]
+async fn inbound_pruned_blocks_are_missing_without_hiding_corruption() {
+    use zebra_state::BlockReadError;
+
+    let _init_guard = zebra_test::init();
+    timeout(Duration::from_secs(30), async {
+        let block: Arc<Block> = zebra_test::vectors::BLOCK_MAINNET_1_BYTES
+            .zcash_deserialize_into()
+            .unwrap();
+        let hash = block.hash();
+        let height = block.coinbase_height().unwrap();
+        let mut state: MockService<_, _, PanicAssertion, BoxError> =
+            MockService::build().for_unit_tests();
+        let state_service = Buffer::new(BoxService::new(state.clone()), 1);
+        let (_tip_sender, tip, _tip_change) = ChainTipSender::new(None, &Mainnet);
+        let (verifier, _calls) = recording_block_verifier();
+        let (mut inbound, _peers, mut misbehavior) =
+            setup_gossiped_block_misbehavior_with_state(verifier, state_service, tip).await;
+
+        for (error, expected) in [
+            (
+                BlockReadError::BlockBodyUnavailable { height },
+                Ok(Response::Blocks(vec![Missing(hash)])),
+            ),
+            (
+                BlockReadError::CorruptBlock { height },
+                Err(BlockReadError::CorruptBlock { height }),
+            ),
+        ] {
+            let query = async {
+                inbound
+                    .ready()
+                    .await
+                    .unwrap()
+                    .call(Request::BlocksByHash([hash].into()))
+                    .await
+            };
+            let respond = async {
+                state
+                    .expect_request(zebra_state::Request::Block(hash.into()))
+                    .await
+                    .respond_error(error.into());
+            };
+            let (response, ()) = tokio::join!(query, respond);
+            match expected {
+                Ok(expected) => assert_eq!(response.unwrap(), expected),
+                Err(expected) => assert_eq!(
+                    response.unwrap_err().downcast_ref::<BlockReadError>(),
+                    Some(&expected),
+                ),
+            }
+            assert!(matches!(
+                misbehavior.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ));
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn inbound_propagates_incomplete_block_body_errors() {
     use zebra_state::BlockReadError;
@@ -93,10 +155,8 @@ async fn inbound_propagates_incomplete_block_body_errors() {
                 Ok(Response::Blocks(vec![Missing(hash)])),
             ),
             (
-                Err(BoxError::from(BlockReadError::BlockBodyUnavailable {
-                    height,
-                })),
-                Err(BlockReadError::BlockBodyUnavailable { height }),
+                Err(BoxError::from(BlockReadError::CorruptBlock { height })),
+                Err(BlockReadError::CorruptBlock { height }),
             ),
         ] {
             let request = Request::BlocksByHash([hash].into());
@@ -2414,7 +2474,11 @@ async fn compact_requests_fail_during_setup() -> Result<(), BoxError> {
         zebra_network::Request::CheckCompactHeader(compact.clone()),
         zebra_network::Request::CompactBlockTransactions(compact),
         zebra_network::Request::CheckCompactBlock(block.clone()),
-        zebra_network::Request::AdvertiseCompactBlock(block.hash(), None),
+        zebra_network::Request::AdvertiseCompactBlock(
+            block.hash(),
+            None,
+            block.header.previous_block_hash,
+        ),
     ] {
         let name = request.to_string();
         assert!(

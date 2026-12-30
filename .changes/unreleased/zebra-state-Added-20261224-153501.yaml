@@ -1,0 +1,8 @@
+project: zebra-state
+kind: Added
+body: >-
+  Added the block-body pruning worker for `Config::prune_blocks_older_than`. Opening pruned
+  state with a different spending-index mode returns `StateInitError::PrunedIndexModeMismatch`
+  before writes are allowed. The state service now panics with the `StateInitError` message
+  when the finalized state fails to open.
+time: 2026-12-24T15:35:01.000000000Z

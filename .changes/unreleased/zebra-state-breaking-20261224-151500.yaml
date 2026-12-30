@@ -1,0 +1,13 @@
+project: zebra-state
+kind: breaking
+body: >-
+  Added `Config::prune_blocks_older_than`; struct literals must supply it or use
+  `Config::default()`. Pruning-enabled state uses `state-pruned/v30` and archives remain in
+  `state/v30`. Existing archives must be moved explicitly into `state-pruned/v30` with all
+  writers and readers stopped before enabling pruning; otherwise startup returns
+  `StateInitError::PruningRequiresIsolatedState` and leaves the state in place.
+  Direct readers must resolve `Config::state_database_kind()` before constructing paths.
+  Inaccessible or coexisting archive and pruned paths return an error. A `state-pruned`
+  directory from an older major version returns `StateInitError::UnsupportedPrunedState`
+  and stays on disk.
+time: 2026-12-24T15:15:00.000000000Z

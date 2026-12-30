@@ -1,0 +1,10 @@
+project: zebrad
+kind: Changed
+body: >-
+  A node whose state has pruned block history stops advertising `NODE_NETWORK`, answers requests
+  for pruned blocks with `notfound`, and refuses to start with zcashd-compat enabled. The
+  `getnetworkinfo` response reports this node's advertised services in `localservices`. Listeners
+  that lack `NODE_NETWORK` stay discoverable through gossip. Candidates that might serve archive
+  history are dialed first, and the other peers fill at most `peerset_initial_target_size`
+  outbound connections near the network tip.
+time: 2026-10-25T00:55:27.185483328+02:00

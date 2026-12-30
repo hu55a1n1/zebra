@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_in_result)]
 
+mod history;
 mod indexer;
 mod migration;
 mod pq_coins;

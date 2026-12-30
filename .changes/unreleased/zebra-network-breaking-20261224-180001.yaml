@@ -1,0 +1,8 @@
+project: zebra-network
+kind: breaking
+body: >-
+  Set the new `Config::limited_service_from` field in exhaustive `Config` struct literals, handle
+  the new `Request::BlockDownloadAtHeight` variant in exhaustive `Request` matches, and pass the
+  parent hash as the third field of `Request::AdvertiseCompactBlock`. Multi-hash
+  `Request::BlocksByHash` requests now go only to peers that serve full history.
+time: 2026-12-24T18:00:01.000000000Z

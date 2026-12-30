@@ -47,6 +47,11 @@ retries = 2
 filter = 'test(=integration::sync::sync_one_checkpoint_mainnet) or test(=integration::sync::sync_one_checkpoint_testnet) or test(=integration::sync::restart_stop_at_height)'
 retries = 1
 
+# Run alone because the known-port helper releases the socket before zebrad binds it.
+[[profile.ci.overrides]]
+filter = 'test(=integration::regtest::pruning::pruning_preserves_spends_across_restart)'
+threads-required = "num-test-threads"
+
 [[profile.ci.overrides]]
 filter = "test(=peer_set::set::tests::vectors::peer_set_ready_multiple_connections) or test(=peer_set::set::tests::vectors::peer_set_ready_single_connection) or test(=peer_set::set::tests::vectors::peer_set_rejects_connections_past_per_ip_limit) or test(=peer_set::set::tests::vectors::peer_set_route_inv_advertised_registry)"
 retries = 2
@@ -80,6 +85,11 @@ serial-zcashd-compat = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = 'test(=integration::sync::sync_one_checkpoint_mainnet) or test(=integration::sync::sync_one_checkpoint_testnet) or test(=integration::sync::restart_stop_at_height)'
 retries = 1
+
+# Run alone because the known-port helper releases the socket before zebrad binds it.
+[[profile.default.overrides]]
+filter = 'test(=integration::regtest::pruning::pruning_preserves_spends_across_restart)'
+threads-required = "num-test-threads"
 
 # Force zcashd-compat integration tests serial in every profile, so an explicitly selected
 # parallel run cannot collide on their released RPC/P2P ports.

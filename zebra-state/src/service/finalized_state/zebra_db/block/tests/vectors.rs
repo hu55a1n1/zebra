@@ -205,6 +205,13 @@ fn test_block_db_round_trip_with(
                     .as_slice(),
             );
         }
+        for transaction in &original_block.transactions {
+            assert_eq!(
+                state.transaction_version(transaction.hash()),
+                Some(transaction.version()),
+                "the stored header must return the version without the Overwinter flag",
+            );
+        }
     }
 }
 
@@ -270,7 +277,7 @@ fn incomplete_block_bodies_are_not_unknown_or_partial() {
     let (db, block) = complete_body_test_db(&Config::ephemeral());
     let height = block.coinbase_height().unwrap();
     let txs = db.cf_handle("tx_by_loc").unwrap();
-    let expected = BlockReadError::BlockBodyUnavailable { height };
+    let expected = BlockReadError::CorruptBlock { height };
 
     for query in [
         HashOrHeight::Height(height.next().unwrap()),
@@ -283,6 +290,10 @@ fn incomplete_block_bodies_are_not_unknown_or_partial() {
     }
     assert!(db
         .serialized_transaction(zebra_chain::transaction::Hash([0xff; 32]))
+        .unwrap()
+        .is_none());
+    assert!(db
+        .transaction(zebra_chain::transaction::Hash([0xff; 32]))
         .unwrap()
         .is_none());
 
@@ -315,6 +326,18 @@ fn incomplete_block_bodies_are_not_unknown_or_partial() {
             );
         }
     }
+    let mut batch = DiskWriteBatch::new();
+    for (index, tx) in block.transactions.iter().enumerate() {
+        batch.zs_insert(&txs, TransactionLocation::from_usize(height, index), tx);
+    }
+    db.write_batch(batch).unwrap();
+    for (index, tx) in block.transactions.iter().enumerate() {
+        assert_eq!(db.transaction(tx.hash()).unwrap().unwrap().0, tx.clone());
+        let mut batch = DiskWriteBatch::new();
+        batch.zs_delete(&txs, TransactionLocation::from_usize(height, index));
+        db.write_batch(batch).unwrap();
+        assert_eq!(db.transaction(tx.hash()).unwrap_err(), expected);
+    }
 
     let mut batch = DiskWriteBatch::new();
     batch.zs_delete(&db.cf_handle("block_header_by_height").unwrap(), height);
@@ -337,6 +360,10 @@ fn incomplete_block_bodies_are_not_unknown_or_partial() {
             .unwrap_err(),
         BlockReadError::CorruptBlock { height }
     );
+    assert_eq!(
+        db.transaction(block.transactions[0].hash()).unwrap_err(),
+        BlockReadError::CorruptBlock { height }
+    );
 }
 
 #[test]
@@ -356,7 +383,7 @@ fn concurrent_block_body_deletion_never_returns_partial_data() {
         .map(|tx| tx.zcash_serialize_to_vec().unwrap())
         .collect();
     let barrier = Barrier::new(2);
-    let unavailable = BlockReadError::BlockBodyUnavailable { height };
+    let unavailable = BlockReadError::CorruptBlock { height };
 
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -441,6 +468,14 @@ fn secondary_block_reads_wait_for_complete_cross_column_view() {
         block.zcash_serialize_to_vec().unwrap()
     );
     assert_eq!(
+        secondary
+            .transaction(block.transactions[0].hash())
+            .unwrap()
+            .unwrap()
+            .0,
+        block.transactions[0]
+    );
+    assert_eq!(
         secondary.block_and_size(height.into()).unwrap(),
         Some((block.clone(), block.zcash_serialized_size()))
     );
@@ -513,6 +548,18 @@ fn secondary_block_reads_wait_for_complete_cross_column_view() {
                 .serialized_transaction(block.transactions[0].hash())
                 .unwrap()
                 .is_none());
+        }
+        if lagging_column <= 2 {
+            let tx = if lagging_column == 2 {
+                block.transactions.last().unwrap()
+            } else {
+                &block.transactions[0]
+            };
+            assert!(secondary.transaction(tx.hash()).unwrap().is_none());
+            assert_eq!(
+                primary.transaction(tx.hash()).unwrap_err(),
+                crate::BlockReadError::CorruptBlock { height }
+            );
         }
     }
     primary.write_batch(complete_batch()).unwrap();

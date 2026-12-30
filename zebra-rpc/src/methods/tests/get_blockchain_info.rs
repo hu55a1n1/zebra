@@ -31,7 +31,7 @@ type TestRpcImpl = RpcImpl<
 >;
 
 /// Invokes `getblockchaininfo` against a mock `read_state` handling `UsageInfo`,
-/// `TipPoolValues`, and `BestChainNextDifficulty` in any order.
+/// `TipPoolValues`, and `BestChainNextDifficulty` in any order, then `HistoryCapabilities`.
 async fn fetch_blockchain_info(
     rpc: &TestRpcImpl,
     read_state: &mut TestMockService<ReadRequest, ReadResponse>,
@@ -39,7 +39,7 @@ async fn fetch_blockchain_info(
     tip: Option<(Height, Hash)>,
 ) -> GetBlockchainInfoResponse {
     let state_handler = async {
-        for _ in 0..3 {
+        for _ in 0..4 {
             let sender = read_state.expect_request_that(|_| true).await;
             match sender.request() {
                 ReadRequest::UsageInfo => sender.respond(ReadResponse::UsageInfo(0)),
@@ -54,6 +54,9 @@ async fn fetch_blockchain_info(
                 ReadRequest::BestChainNextDifficulty => {
                     let difficulty = tip.map(|_| network.target_difficulty_limit().into());
                     sender.respond(ReadResponse::BestChainNextDifficulty(difficulty))
+                }
+                ReadRequest::HistoryCapabilities => {
+                    sender.respond(ReadResponse::HistoryCapabilities(Default::default()))
                 }
                 other => panic!("unexpected read_state request: {other:?}"),
             }

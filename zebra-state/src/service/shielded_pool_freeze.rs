@@ -4,12 +4,13 @@
 //! when a freeze height is set, or lowered, Zebra checks the finalized blocks at and above it
 //! before it syncs. It records the freeze heights and the finalized tip of each check in a file
 //! next to the database, so that later starts only check the blocks finalized since then.
+//!
+//! The pruning worker does the same check before it deletes the body of an unchecked block. So the
+//! next start doesn't need a deleted body.
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Instant,
-};
+#[cfg(unix)]
+use std::fs::File;
+use std::{io::Write, path::Path, sync::Arc, time::Instant};
 
 use zebra_chain::{
     block::{self, Height},
@@ -21,7 +22,7 @@ use zebra_chain::{
     shielded_pool::ShieldedPool,
 };
 
-use crate::{service::ReadStateService, TransactionLocation, ZebraDb};
+use crate::{service::ReadStateService, BoxError, TransactionLocation, ZebraDb};
 
 /// The name of the file that records the freeze heights and the finalized tip of the last check.
 ///
@@ -74,7 +75,8 @@ impl CheckedFreezes {
     /// The comment at the start of the record.
     const HEADER: &'static str = "\
         # The shielded pool freeze heights that Zebra checked its finalized blocks under,\n\
-        # and the finalized tip it checked up to. Zebra rewrites this file on each start.\n";
+        # and the finalized tip it checked up to. Zebra rewrites this file on each\n\
+        # start, and before it prunes blocks that it hasn't checked.\n";
 
     /// Returns the record of a check of the blocks up to `tip` under `freezes`.
     fn new(freezes: &ShieldedPoolFreezes, tip: Option<(Height, block::Hash)>) -> Self {
@@ -167,21 +169,24 @@ impl CheckedFreezes {
         checked
     }
 
-    /// Writes the record to `path`, replacing it atomically.
-    fn write(&self, path: PathBuf) {
-        match zebra_chain::common::atomic_write(path.clone(), self.to_file_contents().as_bytes()) {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => tracing::warn!(
-                ?path,
-                %error,
-                "failed to replace the shielded pool freeze check record"
-            ),
-            Err(error) => tracing::warn!(
-                ?path,
-                %error,
-                "failed to write the shielded pool freeze check record"
-            ),
-        }
+    /// Writes the record next to `db`, replacing it atomically.
+    ///
+    /// The recorded tip is durable before the record, and the record is durable when this returns.
+    fn write(&self, db: &ZebraDb) -> Result<(), BoxError> {
+        db.sync_wal()?;
+
+        let mut file = tempfile::Builder::new()
+            .prefix(&format!(".tmp.{CHECKED_FREEZES_FILE_NAME}"))
+            .tempfile_in(db.path())?;
+        file.write_all(self.to_file_contents().as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(db.path().join(CHECKED_FREEZES_FILE_NAME))?;
+
+        // The rename is durable when the directory is. Only Unix can sync a directory.
+        #[cfg(unix)]
+        File::open(db.path())?.sync_all()?;
+
+        Ok(())
     }
 
     /// Returns the height that the check of `pool` starts at, if `self` is the record of the
@@ -215,6 +220,10 @@ impl ReadStateService {
     /// The non-finalized blocks don't need a check: Zebra doesn't restore a non-finalized block
     /// in a frozen pool from its backup.
     ///
+    /// If the state was opened with a freeze height and with pruning, it deletes no block bodies
+    /// until this check passes and its record is written. So the caller must run this check with
+    /// the same freezes.
+    ///
     /// # Errors
     ///
     /// Returns the lowest finalized block with a component in a frozen pool. Doesn't record the
@@ -234,17 +243,58 @@ impl ReadStateService {
     }
 }
 
-/// Checks the finalized blocks in `db`, and records the check.
+/// Checks the finalized blocks in `db` when Zebra starts, records the check, and lets the pruning
+/// worker start.
 ///
 /// See [`ReadStateService::check_stored_chain_shielded_pool_freezes`].
-fn check_finalized_blocks(
+pub(super) fn check_finalized_blocks(
     db: &ZebraDb,
     freezes: &ShieldedPoolFreezes,
     checkpoints: &CheckpointList,
 ) -> Result<(), FrozenShieldedPoolBlockError> {
-    let path = db.path().join(CHECKED_FREEZES_FILE_NAME);
-    let tip = db.tip();
-    let previous = CheckedFreezes::read(&path);
+    match check_blocks(db, freezes, checkpoints)?.write(db) {
+        Ok(()) => db.mark_passed_freeze_check(),
+        Err(error) => tracing::warn!(
+            path = ?db.path().join(CHECKED_FREEZES_FILE_NAME),
+            %error,
+            "failed to write the shielded pool freeze check record: if a freeze height is set, \
+             Zebra deletes no block bodies until a later start writes it"
+        ),
+    }
+
+    Ok(())
+}
+
+/// Checks the finalized blocks in `db`, and records the check, if the next check would read a
+/// block below `target`.
+///
+/// The bodies below `target` can be deleted when this returns `Ok`.
+pub(super) fn check_blocks_before_pruning(
+    db: &ZebraDb,
+    freezes: &ShieldedPoolFreezes,
+    checkpoints: &CheckpointList,
+    target: Height,
+) -> Result<(), BoxError> {
+    let starts = check_starts(db, freezes, checkpoints, db.tip());
+    if starts.iter().any(|(_, _, start)| *start < target) {
+        check_blocks(db, freezes, checkpoints)?.write(db)?;
+    } else if freezes.iter().any(|(_, freeze)| freeze.height < target) {
+        // The deletion relies on a stored checkpoint block or recorded tip, so make it durable.
+        db.sync_wal()?;
+    }
+
+    Ok(())
+}
+
+/// Returns the height that the check of each pool starts at, for the pools with blocks to check
+/// up to `tip`.
+fn check_starts(
+    db: &ZebraDb,
+    freezes: &ShieldedPoolFreezes,
+    checkpoints: &CheckpointList,
+    tip: Option<(Height, block::Hash)>,
+) -> Vec<(ShieldedPool, ShieldedPoolFreeze, Height)> {
+    let previous = CheckedFreezes::read(&db.path().join(CHECKED_FREEZES_FILE_NAME));
 
     // The blocks up to a checkpoint that the finalized chain has are in the checkpointed chain,
     // which follows the freezes: a configured freeze height is above the last checkpoint, and a
@@ -257,8 +307,7 @@ fn check_finalized_blocks(
         .and_then(|height| height.next().ok())
         .unwrap_or(Height::MIN);
 
-    // The height that the check of each pool starts at.
-    let starts: Vec<(ShieldedPool, ShieldedPoolFreeze, Height)> = freezes
+    freezes
         .iter()
         .filter_map(|(pool, freeze)| {
             let (tip_height, _) = tip?;
@@ -274,7 +323,17 @@ fn check_finalized_blocks(
                 .max(after_previous_check);
             (start <= tip_height).then_some((pool, freeze, start))
         })
-        .collect();
+        .collect()
+}
+
+/// Checks the finalized blocks in `db`, and returns the record of the check.
+fn check_blocks(
+    db: &ZebraDb,
+    freezes: &ShieldedPoolFreezes,
+    checkpoints: &CheckpointList,
+) -> Result<CheckedFreezes, FrozenShieldedPoolBlockError> {
+    let tip = db.tip();
+    let starts = check_starts(db, freezes, checkpoints, tip);
 
     if let (Some((tip_height, _)), Some(first)) =
         (tip, starts.iter().map(|(_, _, start)| *start).min())
@@ -287,11 +346,24 @@ fn check_finalized_blocks(
         let started = Instant::now();
         let mut last_progress = first;
 
-        // The finalized state has the transactions of every finalized block, so a block without
-        // a component in a frozen pool is one that the check has read.
-        //
-        // TODO: when the state can prune block bodies, refuse to start when a check would start
-        // below the lowest stored body, instead of recording blocks that the check couldn't read.
+        // The check reads the transactions of every block from `first`, so a block without a
+        // component in a frozen pool is one that the check has read. Pruned bodies below `first`
+        // are covered by a checkpoint or by a previous check.
+        let history = db.history_capabilities().unwrap_or_else(|error| {
+            panic!("the freeze check needs the stored block body range: {error}")
+        });
+        if history.is_pruned() && first < history.lowest_retained_height {
+            panic!(
+                "Unable to check the stored chain against the shielded pool freeze heights.\n\
+                 The check starts at height {}, but block bodies below height {} are pruned.\n\
+                 Hint: Restore an archive snapshot or resync in a separate cache directory.\n\
+                 Database path: {:?}",
+                first.0,
+                history.lowest_retained_height.0,
+                db.path(),
+            );
+        }
+
         let transactions = db.transactions_by_location_range(
             TransactionLocation::min_for_height(first)
                 ..=TransactionLocation::max_for_height(tip_height),
@@ -324,9 +396,7 @@ fn check_finalized_blocks(
         );
     }
 
-    CheckedFreezes::new(freezes, tip).write(path);
-
-    Ok(())
+    Ok(CheckedFreezes::new(freezes, tip))
 }
 
 #[cfg(test)]

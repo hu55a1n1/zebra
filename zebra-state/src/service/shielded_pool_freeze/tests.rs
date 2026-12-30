@@ -1,6 +1,6 @@
 //! Tests for the check of the finalized blocks against the shielded pool freezes.
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use zebra_chain::{
     amount::{Amount, NegativeAllowed},
@@ -27,9 +27,20 @@ const LAST_VECTOR_HEIGHT: u32 = 10;
 /// blocks up to `tip`. The coinbase transaction of a fake block at a height in `sapling` has a
 /// Sapling output.
 fn finalized_chain(tip: u32, sapling: &[u32]) -> FinalizedState {
+    finalized_chain_with_format_checks(tip, sapling, true)
+}
+
+/// Like [`finalized_chain`]. Without `format_checks`, the state skips the format checks, which
+/// read more recent blocks than a short pruned test chain retains.
+fn finalized_chain_with_format_checks(
+    tip: u32,
+    sapling: &[u32],
+    format_checks: bool,
+) -> FinalizedState {
     let network = Network::Mainnet;
-    let mut state = FinalizedState::new(&Config::ephemeral(), &network)
-        .expect("opening an ephemeral finalized state succeeds");
+    let mut state =
+        FinalizedState::new_with_debug(&Config::ephemeral(), &network, !format_checks, false)
+            .expect("opening an ephemeral finalized state succeeds");
 
     let fixture = v5_transactions(network.block_iter())
         .find(|tx| tx.sapling_outputs().next().is_some())
@@ -181,6 +192,55 @@ fn finalized_blocks_in_a_frozen_pool_are_refused() {
     );
 }
 
+/// Deletes the block bodies below `floor`, except genesis, like body pruning does.
+fn prune_bodies_below(state: &FinalizedState, floor: u32) {
+    use crate::{DiskWriteBatch, WriteDisk};
+
+    let mut batch = DiskWriteBatch::new();
+    batch.zs_delete_range(
+        &state.db.cf_handle("tx_by_loc").unwrap(),
+        TransactionLocation::min_for_height(Height(1)),
+        TransactionLocation::min_for_height(Height(floor)),
+    );
+    state.db.write_batch(batch).unwrap();
+}
+
+/// The check runs when every block that it reads still has its body.
+#[test]
+fn check_passes_when_it_starts_at_or_above_the_pruned_floor() {
+    let _init_guard = zebra_test::init();
+
+    let state = finalized_chain_with_format_checks(16, &[14], false);
+    prune_bodies_below(&state, 12);
+
+    let check = |freeze_height| {
+        check_finalized_blocks(
+            &state.db,
+            &sapling_frozen_from(freeze_height),
+            &checkpoints(&state, &[0]),
+        )
+    };
+    assert_eq!(check(15), Ok(()));
+    assert_eq!(check(12), Err(sapling_error(&state, 14, 12)));
+}
+
+/// The check refuses to run when it must read blocks whose bodies are pruned, and leaves the
+/// record unwritten.
+#[test]
+#[should_panic(expected = "block bodies below height 12 are pruned")]
+fn check_refuses_to_start_below_the_pruned_floor() {
+    let _init_guard = zebra_test::init();
+
+    let state = finalized_chain_with_format_checks(16, &[], false);
+    prune_bodies_below(&state, 12);
+
+    let _ = check_finalized_blocks(
+        &state.db,
+        &sapling_frozen_from(11),
+        &checkpoints(&state, &[0]),
+    );
+}
+
 /// The check skips only the blocks up to the highest checkpoint at or below the finalized tip,
 /// and only when the finalized chain has that checkpoint's block. A checkpoint above the
 /// finalized tip doesn't skip the blocks between the last stored checkpoint and the tip.
@@ -250,7 +310,8 @@ fn checks_skip_the_blocks_that_a_previous_check_covered() {
                 ..Default::default()
             },
         }
-        .write(path.clone())
+        .write(&state.db)
+        .expect("the record is writable")
     };
 
     // Without a freeze, the record has the tip and no height.

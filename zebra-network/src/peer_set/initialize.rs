@@ -166,13 +166,15 @@ where
     S::Future: Send + 'static,
     C: ChainTip + Clone + Send + Sync + 'static,
 {
+    let advertised_services = config.local_services;
     init_peer_set(
         config,
         inbound_service,
         latest_chain_tip,
         user_agent,
         block_gossip_peer_ips,
-        PeerServices::NODE_NETWORK,
+        advertised_services,
+        false,
     )
     .await
 }
@@ -229,6 +231,7 @@ where
         user_agent,
         Vec::new(),
         PeerServices::empty(),
+        true,
     )
     .await;
 
@@ -242,6 +245,7 @@ async fn init_peer_set<S, C>(
     user_agent: String,
     block_gossip_peer_ips: Vec<IpAddr>,
     advertised_services: PeerServices,
+    is_crawler: bool,
 ) -> (
     NetworkService,
     Arc<std::sync::Mutex<AddressBook>>,
@@ -262,7 +266,12 @@ where
         address_book_service,
         address_metrics,
         address_book_updater_guard,
-    ) = AddressBookUpdater::spawn_with_services(&config, listen_addr, advertised_services);
+    ) = AddressBookUpdater::spawn_with_services(
+        &config,
+        listen_addr,
+        advertised_services,
+        !is_crawler,
+    );
 
     let (misbehavior_tx, misbehavior_rx) = mpsc::channel::<MisbehaviorReport>(
         // Leave enough room for a misbehaviour update on every peer connection
@@ -306,7 +315,8 @@ where
             .with_advertised_services(advertised_services)
             .with_user_agent(user_agent)
             .with_latest_chain_tip(latest_chain_tip.clone())
-            .want_transactions(advertised_services.contains(PeerServices::NODE_NETWORK))
+            .want_transactions(!is_crawler)
+            .crawler(is_crawler)
             .finish()
             .expect("configured all required parameters");
         (

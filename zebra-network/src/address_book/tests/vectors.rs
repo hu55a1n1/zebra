@@ -44,6 +44,28 @@ fn address_book_empty() {
     assert_eq!(address_book.len(), 0);
 }
 
+/// The address book reports and advertises the services it was given.
+#[test]
+fn address_book_advertises_its_local_services() {
+    use crate::AddressBookPeers;
+
+    for services in [PeerServices::NODE_NETWORK, PeerServices::empty()] {
+        let address_book = AddressBook::new(
+            "127.0.0.1:8233".parse().unwrap(),
+            &Mainnet,
+            DEFAULT_MAX_CONNS_PER_IP,
+            Span::current(),
+        )
+        .with_local_services(services);
+
+        assert_eq!(address_book.local_services(), services);
+        assert_eq!(
+            address_book.local_listener_meta_addr(Utc::now()).services(),
+            Some(services)
+        );
+    }
+}
+
 /// Helper: build a `MetaAddrChange::NewGossiped` for a given address and
 /// last-seen time. Used to seed the address book before triggering a ban so
 /// the test exercises the by-IP cleanup loop on real entries.
@@ -55,6 +77,38 @@ fn gossiped_change(
     MetaAddr::new_gossiped_meta_addr(addr, services, untrusted_last_seen)
         .new_gossiped_change()
         .expect("gossiped MetaAddr should produce a NewGossiped change")
+}
+
+#[test]
+fn pruned_listener_survives_gossip_and_is_a_connection_candidate() {
+    let now = Utc::now();
+    let sender = AddressBook::new(
+        "127.0.0.1:8233".parse().unwrap(),
+        &Mainnet,
+        DEFAULT_MAX_CONNS_PER_IP,
+        Span::none(),
+    )
+    .with_local_services(PeerServices::empty());
+    let listener = sender.sanitized(now).pop().unwrap();
+    let listener_addr = listener.addr;
+    let mut receiver = AddressBook::new(
+        "0.0.0.0:0".parse().unwrap(),
+        &Mainnet,
+        DEFAULT_MAX_CONNS_PER_IP,
+        Span::none(),
+    );
+    assert!(receiver
+        .update(listener.new_gossiped_change().unwrap())
+        .is_some());
+    let candidate = receiver
+        .reconnection_peers(Instant::now(), now)
+        .next()
+        .unwrap();
+    assert_eq!(candidate.addr, listener_addr);
+    assert_eq!(candidate.services, Some(PeerServices::empty()));
+    let relayed = receiver.sanitized(now).pop().unwrap();
+    assert_eq!(relayed.addr, listener_addr);
+    assert_eq!(relayed.services, Some(PeerServices::empty()));
 }
 
 fn assert_address_book_invariants(address_book: &AddressBook) {

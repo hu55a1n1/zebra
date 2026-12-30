@@ -46,6 +46,7 @@ pub use constants::{
     state_database_format_version_in_code, MAX_BLOCK_REORG_HEIGHT, MAX_NON_FINALIZED_CHAIN_FORKS,
     MAX_NON_FINALIZED_CHAIN_FORKS_TEST_NETWORKS, MAX_NON_FINALIZED_INDEX_ENTRIES,
     MAX_NON_FINALIZED_INDEX_ENTRIES_TEST_NETWORKS, MAX_RAW_BLOCKS_BYTES, MAX_RAW_BLOCKS_RESULTS,
+    MIN_PRUNING_RETENTION,
 };
 pub use error::{
     AwaitUtxoError, BlockReadError, BoxError, CloneError, CommitBlockError,
@@ -61,8 +62,9 @@ pub use request::{
 pub use request::Spend;
 
 pub use response::{
-    AnyTx, GetBlockTemplateChainInfo, KnownBlock, MinedTx, MiningCandidateChanges,
-    MiningCandidateGuard, NonFinalizedBlocksListener, ReadResponse, Response,
+    AnyTx, BlockHeader, GetBlockTemplateChainInfo, HistoryCapabilities, KnownBlock, MinedTx,
+    MiningCandidateChanges, MiningCandidateGuard, NonFinalizedBlocksListener, OutputWithMetadata,
+    ReadResponse, Response,
 };
 pub use service::{
     chain_tip::{ChainTipBlock, ChainTipChange, ChainTipSender, LatestChainTip, TipAction},

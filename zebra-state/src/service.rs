@@ -75,6 +75,7 @@ pub(crate) mod finalized_state;
 pub(crate) mod non_finalized_state;
 mod pending_utxos;
 mod precomputed_trees;
+mod pruning;
 mod queued_blocks;
 pub(crate) mod read;
 pub(crate) mod shielded_pool_freeze;
@@ -219,6 +220,9 @@ pub(crate) struct StateService {
     ///
     /// Dropping the sender and joining the thread waits for any active export to release the handle.
     metrics_exporter: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
+
+    /// Owns the pruning worker, which must stop before the database shuts down.
+    pruning_task: Option<pruning::PruningTask>,
 }
 
 /// A read-only service for accessing Zebra's cached blockchain state.
@@ -343,6 +347,9 @@ impl Drop for StateService {
     fn drop(&mut self) {
         // The state service owns the state, tasks, and channels,
         // so dropping it should shut down everything.
+        if let Some(task) = &mut self.pruning_task {
+            task.stop();
+        }
         if let Some((shutdown_sender, metrics_thread)) = self.metrics_exporter.take() {
             drop(shutdown_sender);
             if let Err(thread_panic) = metrics_thread.join() {
@@ -460,12 +467,7 @@ impl StateService {
                     &network,
                     debug_skip_format_upgrades,
                     false,
-                )
-                .expect(
-                    "opening the read-write finalized state database failed; check that the \
-                     state cache directory is writable and not locked by another Zebra instance, \
-                     and that there is free disk space",
-                );
+                )?;
                 timer.finish_desc("opening finalized state database");
 
                 let timer = CodeTimer::start();
@@ -474,10 +476,11 @@ impl StateService {
                     .tip_block()
                     .expect("the finalized tip must have a complete stored body");
 
-                (finalized_state, finalized_tip, timer)
+                Ok((finalized_state, finalized_tip, timer))
             })
             .await
             .expect("failed to join blocking task")
+            .unwrap_or_else(|error: StateInitError| panic!("{error}"))
         };
 
         // # Correctness
@@ -536,6 +539,10 @@ impl StateService {
         let finalized_state_for_writing = finalized_state.clone();
         let should_use_finalized_block_write_sender = non_finalized_state.is_chain_set_empty();
         let sync_backup_dir_path = backup_dir_path.filter(|_| skip_backup_task);
+        let (pruning_wake, pruning_receiver) = config
+            .prune_blocks_older_than
+            .map(|_| crossbeam_channel::bounded(1))
+            .unzip();
         let (
             block_write_sender,
             invalid_block_write_reset_receiver,
@@ -548,6 +555,7 @@ impl StateService {
             non_finalized_state_sender,
             should_use_finalized_block_write_sender,
             sync_backup_dir_path,
+            pruning_wake,
         );
 
         let read_service = ReadStateService::new(
@@ -587,6 +595,7 @@ impl StateService {
             mining_candidate_task: None,
             max_finalized_queue_height: f64::NAN,
             metrics_exporter: None,
+            pruning_task: None,
         };
         timer.finish_desc("initializing state service");
 
@@ -614,10 +623,10 @@ impl StateService {
             ) {
                 let legacy_db_path = state.read_service.db.path().to_path_buf();
                 panic!(
-                    "Cached state contains a legacy chain.\n\
-                     An outdated Zebra version did not know about a recent network upgrade,\n\
-                     so it followed a legacy chain using outdated consensus branch rules.\n\
-                     Hint: Delete your database, and restart Zebra to do a full sync.\n\
+                    "Unable to prove the cached chain follows the configured consensus branch rules.\n\
+                     Required history may be unavailable, or an outdated Zebra version may have \
+                     followed a legacy chain.\n\
+                     Hint: Restore an archive snapshot or resync in a separate cache directory.\n\
                      Database path: {legacy_db_path:?}\n\
                      Error: {error:?}",
                 );
@@ -626,6 +635,16 @@ impl StateService {
 
         tracing::info!("cached state consensus branch is valid: no legacy chain found");
         timer.finish_desc("legacy chain check");
+
+        if let (Some(retention), Some(wake)) = (config.prune_blocks_older_than, pruning_receiver) {
+            state.pruning_task = Some(pruning::PruningTask::spawn(
+                state.read_service.db.clone(),
+                retention,
+                shielded_pool_freezes,
+                network.checkpoint_list(),
+                wake,
+            ));
+        }
 
         state.metrics_exporter = Some(Self::spawn_metrics_exporter(state.read_service.db.clone()));
 
@@ -1512,6 +1531,9 @@ impl Service<Request> for StateService {
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         // Check for panics in the block write task
         let poll = self.read_service.poll_ready(cx);
+        if let Some(task) = &mut self.pruning_task {
+            task.check_for_panics();
+        }
 
         // Prune outdated UTXO requests
         let now = Instant::now();
@@ -1884,6 +1906,7 @@ impl Service<Request> for StateService {
             | Request::BestChainBlockHash(_)
             | Request::BlockLocator
             | Request::Transaction(_)
+            | Request::KnownTransaction(_)
             | Request::AnyChainTransaction(_)
             | Request::UnspentBestChainUtxo(_)
             | Request::Block(_)
@@ -1989,6 +2012,10 @@ impl Service<ReadRequest> for ReadStateService {
             )
             .map(ReadResponse::BestChainNextDifficulty),
 
+            ReadRequest::HistoryCapabilities => Ok(ReadResponse::HistoryCapabilities(
+                state.db.history_capabilities()?,
+            )),
+
             // Used by the StateService.
             ReadRequest::Tip => Ok(ReadResponse::Tip(read::tip(
                 state.latest_best_chain(),
@@ -2078,7 +2105,11 @@ impl Service<ReadRequest> for ReadStateService {
 
             // For the get_raw_transaction RPC and the StateService.
             ReadRequest::Transaction(hash) => Ok(ReadResponse::Transaction(
-                read::mined_transaction(state.latest_best_chain(), &state.db, hash),
+                read::mined_transaction(state.latest_best_chain(), &state.db, hash)?,
+            )),
+
+            ReadRequest::KnownTransaction(hash) => Ok(ReadResponse::KnownTransaction(
+                read::known_transaction(state.latest_best_chain(), &state.db, hash),
             )),
 
             ReadRequest::AnyChainTransaction(hash) => {
@@ -2086,7 +2117,7 @@ impl Service<ReadRequest> for ReadStateService {
                     state.latest_non_finalized_state().chain_iter(),
                     &state.db,
                     hash,
-                )))
+                )?))
             }
 
             // Used by the get_raw_transaction (verbosity 0) RPC.
@@ -2146,7 +2177,7 @@ impl Service<ReadRequest> for ReadStateService {
                     known_blocks,
                     stop,
                     MAX_FIND_BLOCK_HASHES_RESULTS,
-                )))
+                )?))
             }
 
             // Used by the StateService.
@@ -2508,10 +2539,9 @@ impl Service<ReadRequest> for ReadStateService {
             }
 
             // Used by `gettxout` RPC method.
-            ReadRequest::IsTransparentOutputSpent(outpoint) => {
-                let is_spent = read::unspent_utxo(state.latest_best_chain(), &state.db, outpoint);
-                Ok(ReadResponse::IsTransparentOutputSpent(is_spent.is_none()))
-            }
+            ReadRequest::UnspentOutput(outpoint) => Ok(ReadResponse::UnspentOutput(
+                read::unspent_output(state.latest_best_chain(), &state.db, outpoint)?,
+            )),
         };
 
         timed_span.spawn_blocking(request_handler)
@@ -2571,6 +2601,9 @@ pub async fn init(
 /// Returns a read-only state service,
 ///
 /// Each `network` has its own separate on-disk database.
+///
+/// If writable initialization would reuse the previous major database and its records need no
+/// migrations, reads that database in place. Never migrates, renames, or creates the primary cache.
 ///
 /// To share access to the state, clone the returned [`ReadStateService`].
 pub fn init_read_only(

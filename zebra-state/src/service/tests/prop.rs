@@ -131,6 +131,73 @@ proptest! {
     }
 }
 
+/// Deleting old block bodies keeps the lockbox balance readable, and later deposits add to it.
+#[test]
+fn fdldf_balance_survives_pruned_bodies() {
+    use crate::{
+        service::finalized_state::{DiskWriteBatch, TransactionLocation, WriteDisk},
+        BlockReadError,
+    };
+
+    let _test_guard = zebra_test::init();
+
+    let network = fdldf_network(1, 12);
+    // The format checks at shutdown need block bodies, so this state skips them.
+    let mut state = FinalizedState::new_with_debug(&Config::ephemeral(), &network, true, false)
+        .expect("state opens");
+
+    let mut tip = regtest_genesis_block();
+    checkpoint(&mut state, &tip);
+    for _ in 1..=3 {
+        tip = child(&tip, &state.db.history_tree());
+        checkpoint(&mut state, &tip);
+    }
+    let deposit = scheduled_block_subsidy(Height(4), &network)
+        .expect("the height has a subsidy")
+        .zatoshis()
+        * 12
+        / 100;
+    let previous = state.db.finalized_value_pool().fdldf_amount().zatoshis();
+    assert_eq!(previous, deposit * 3);
+    let deposited_at_1 = state.db.block_info(Height(1).into());
+
+    let mut batch = DiskWriteBatch::new();
+    batch.zs_delete_range(
+        &state
+            .db
+            .cf_handle("tx_by_loc")
+            .expect("column family exists"),
+        TransactionLocation::min_for_height(Height(1)),
+        TransactionLocation::min_for_height(Height(3)),
+    );
+    state.db.write(batch).expect("the deletion commits");
+    assert_eq!(
+        state.db.block(Height(1).into()),
+        Err(BlockReadError::BlockBodyUnavailable { height: Height(1) })
+    );
+
+    assert_eq!(
+        state.db.finalized_value_pool().fdldf_amount().zatoshis(),
+        previous
+    );
+    assert_eq!(state.db.block_info(Height(1).into()), deposited_at_1);
+    assert_eq!(
+        deposited_at_1
+            .expect("the pruned height keeps its pool record")
+            .value_pools()
+            .fdldf_amount()
+            .zatoshis(),
+        deposit
+    );
+
+    tip = child(&tip, &state.db.history_tree());
+    checkpoint(&mut state, &tip);
+    assert_eq!(
+        state.db.finalized_value_pool().fdldf_amount().zatoshis(),
+        previous + deposit
+    );
+}
+
 /// Configures one addressless stream on short Regtest chains with scheduled-only issuance.
 fn fdldf_network(start: u32, numerator: u8) -> Network {
     Network::new_regtest(RegtestParameters {

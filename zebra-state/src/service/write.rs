@@ -70,11 +70,13 @@ pub(crate) fn validate_and_commit_non_finalized(
     Ok(())
 }
 
-/// Finalizes the best chain's root blocks while [`NonFinalizedState::should_finalize_root`].
+/// Finalizes the best chain's root blocks while [`NonFinalizedState::should_finalize_root`],
+/// waking the pruning worker after each durable commit.
 fn finalize_root_blocks(
     finalized_state: &mut FinalizedState,
     non_finalized_state: &mut NonFinalizedState,
     prev_finalized_note_commitment_trees: &mut Option<NoteCommitmentTrees>,
+    pruning_wake: Option<&crossbeam_channel::Sender<()>>,
 ) {
     while non_finalized_state.should_finalize_root() {
         tracing::trace!("finalizing a block past the reorg or index entry limit");
@@ -91,6 +93,9 @@ fn finalize_root_blocks(
             )
             .1
             .into();
+        if let Some(wake) = pruning_wake {
+            let _ = wake.try_send(());
+        }
     }
 }
 
@@ -125,6 +130,7 @@ fn forget_evicted_blocks(
 /// Finalizes root blocks after a commit, then reports and publishes any forks that finalizing
 /// evicted, because [`NonFinalizedState::finalize`] re-inserts the remaining chains under the
 /// fork limits.
+#[allow(clippy::too_many_arguments)]
 fn finalize_root_blocks_and_forget_evicted(
     finalized_state: &mut FinalizedState,
     non_finalized_state: &mut NonFinalizedState,
@@ -133,11 +139,13 @@ fn finalize_root_blocks_and_forget_evicted(
     chain_tip_sender: &mut ChainTipSender,
     non_finalized_state_sender: &watch::Sender<NonFinalizedState>,
     backup_dir_path: Option<&Path>,
+    pruning_wake: Option<&crossbeam_channel::Sender<()>>,
 ) {
     finalize_root_blocks(
         finalized_state,
         non_finalized_state,
         prev_finalized_note_commitment_trees,
+        pruning_wake,
     );
 
     if forget_evicted_blocks(non_finalized_state, non_finalized_rejected_sender) {
@@ -231,6 +239,8 @@ struct WriteBlockWorkerTask {
     /// If `Some`, the non-finalized state is written to this backup directory
     /// synchronously before each channel update, instead of via the async backup task.
     backup_dir_path: Option<PathBuf>,
+    /// Coalesces durable finalized-tip notifications for the pruning worker.
+    pruning_wake: Option<crossbeam_channel::Sender<()>>,
 }
 
 /// The message type for the non-finalized block write task channel.
@@ -309,6 +319,7 @@ impl BlockWriteSender {
         non_finalized_state_sender: watch::Sender<NonFinalizedState>,
         should_use_finalized_block_write_sender: bool,
         backup_dir_path: Option<PathBuf>,
+        pruning_wake: Option<crossbeam_channel::Sender<()>>,
     ) -> (
         Self,
         tokio::sync::mpsc::UnboundedReceiver<(Option<block::Height>, block::Hash)>,
@@ -339,6 +350,7 @@ impl BlockWriteSender {
                     chain_tip_sender,
                     non_finalized_state_sender,
                     backup_dir_path,
+                    pruning_wake,
                 }
                 .run()
             })
@@ -379,6 +391,7 @@ impl WriteBlockWorkerTask {
             chain_tip_sender,
             non_finalized_state_sender,
             backup_dir_path,
+            pruning_wake,
         } = &mut self;
 
         let mut prev_finalized_note_commitment_trees = None;
@@ -426,6 +439,9 @@ impl WriteBlockWorkerTask {
                 Ok((tip_block, note_commitment_trees)) => {
                     prev_finalized_note_commitment_trees = Some(note_commitment_trees);
                     chain_tip_sender.set_finalized_tip(tip_block);
+                    if let Some(wake) = pruning_wake {
+                        let _ = wake.try_send(());
+                    }
                 }
                 Err(error) => {
                     let finalized_tip = finalized_state.db.tip();
@@ -469,6 +485,7 @@ impl WriteBlockWorkerTask {
             finalized_state,
             non_finalized_state,
             &mut prev_finalized_note_commitment_trees,
+            pruning_wake.as_ref(),
         );
         if non_finalized_state.root_height() != restored_root {
             forget_evicted_blocks(non_finalized_state, non_finalized_rejected_sender);
@@ -687,6 +704,7 @@ impl WriteBlockWorkerTask {
                 chain_tip_sender,
                 non_finalized_state_sender,
                 backup_dir_path.as_deref(),
+                pruning_wake.as_ref(),
             );
 
             // Update the metrics if semantic and contextual validation passes
